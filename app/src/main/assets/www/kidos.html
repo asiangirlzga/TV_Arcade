@@ -1,0 +1,578 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>KidOS</title>
+<style>
+  html,body{margin:0;height:100%;background:#0b1030;overflow:hidden;font-family:Arial,Helvetica,sans-serif;touch-action:none;-webkit-user-select:none;user-select:none}
+  #wrap{position:relative;width:100%;height:100%;display:-webkit-flex;display:flex;-webkit-align-items:center;align-items:center;-webkit-justify-content:center;justify-content:center}
+  canvas{display:block;background:#0b1030}
+  #toast{position:absolute;left:0;right:0;bottom:3%;text-align:center;color:#cfd6ff;font-size:18px;text-shadow:0 1px 3px #000;pointer-events:none;opacity:0;-webkit-transition:opacity .4s;transition:opacity .4s}
+  #pad{position:absolute;left:0;right:0;bottom:0;display:none;padding:12px;box-sizing:border-box;pointer-events:none;-webkit-justify-content:space-between;justify-content:space-between;-webkit-align-items:flex-end;align-items:flex-end}
+  .touch #pad{display:-webkit-flex;display:flex}
+  .pb{pointer-events:auto;width:68px;height:68px;border-radius:50%;background:rgba(255,255,255,.2);border:2px solid rgba(255,255,255,.45);color:#fff;font-size:24px;line-height:64px;text-align:center;margin:4px;display:inline-block;-webkit-tap-highlight-color:transparent}
+  .pb.on{background:rgba(255,255,255,.5)}
+  #exit{position:absolute;right:8px;top:6px;color:#fff;background:rgba(0,0,0,.35);border-radius:6px;padding:6px 10px;font-size:15px;display:none}
+  .touch #exit{display:block}
+</style></head>
+<body><div id="wrap">
+  <canvas id="c" width="960" height="540"></canvas>
+  <div id="toast"></div>
+  <div id="exit">Menu</div>
+  <div id="pad"><div><span class="pb" data-k="left">&#9664;</span><span class="pb" data-k="right">&#9654;</span></div>
+  <div><span class="pb" data-k="up">&#9650;</span><span class="pb" data-k="down">&#9660;</span><span class="pb" data-k="ok">OK</span><span class="pb" id="vw" data-k="view" style="display:none">2D/3D</span></div></div>
+</div>
+<script>
+'use strict';
+/* ---------- TV: input, loop, audio, helpers ---------- */
+var TV = (function () {
+  var T = {}, cv = document.getElementById('c'), handlers = [], held = {}, actx = null, muted = false;
+  T.cv = cv; T.ctx = cv.getContext('2d'); T.W = cv.width; T.H = cv.height; T.held = held; T.hint = "Arrows + OK. Back: go back. Paint: OK pen, 1 colour, 2 size, 3 eraser";
+
+  /* Turn any key (TV remote, keyboard, game pad app) into: left right up down ok back start */
+  function norm(e) {
+    var k = e.key, c = e.keyCode || e.which;
+    if (k === 'ArrowLeft' || c === 37 || c === 21 || k === 'a' || k === 'A') return 'left';
+    if (k === 'ArrowRight' || c === 39 || c === 22 || k === 'd' || k === 'D') return 'right';
+    if (k === 'ArrowUp' || c === 38 || c === 19 || k === 'w' || k === 'W') return 'up';
+    if (k === 'ArrowDown' || c === 40 || c === 20 || k === 's' || k === 'S') return 'down';
+    if (k === 'Enter' || c === 13 || c === 23 || k === ' ' || c === 32 || k === 'Select' || c === 96 || k === 'z' || k === 'Z') return 'ok';
+    if (k === 'Escape' || c === 27 || c === 8 || c === 4 || c === 461 || c === 10009 || c === 10182 || c === 97 || k === 'GoBack' || k === 'BrowserBack') return 'back';
+    if (k === '1' || c === 403 || k === 'q' || k === 'Q') return 'k1';
+    if (k === '2' || c === 405) return 'k2';
+    if (k === '3' || c === 404 || k === 'e' || k === 'E') return 'k3';
+    if (k === '4' || c === 406 || k === 'h' || k === 'H') return 'k4';
+    if (k === 'v' || k === 'V') return 'view';
+    if (k === 'p' || k === 'P' || c === 80 || c === 108 || c === 415 || c === 179) return 'start';
+    return '';
+  }
+  function fire(type, key, rep) {
+    if (type === 'down') { if (!rep) held[key] = true; } else held[key] = false;
+    for (var i = 0; i < handlers.length; i++) { try { handlers[i](type, key, !!rep); } catch (err) { if (window.console) console.error(err); } }
+  }
+  T.on = function (fn) { handlers.push(fn); };
+  T.fire = fire;
+  /* Absolute pen from the phone's Pen Pad: x,y in canvas pixels, down = pen touching, f = pressure 0..1 */
+  var penFns = []; T.penAware = false;
+  T.onPen = function (fn) { T.penAware = true; penFns.push(fn); };
+  T.firePen = function (nx, ny, isDown, f) {
+    var e = { x: Math.max(0, Math.min(1, nx)) * T.W, y: Math.max(0, Math.min(1, ny)) * T.H, down: !!isDown, f: f || 0 };
+    for (var i = 0; i < penFns.length; i++) { try { penFns[i](e); } catch (err) { if (window.console) console.error(err); } }
+  };
+  window.addEventListener('keydown', function (e) {
+    var k = norm(e); if (!k) return;
+    e.preventDefault(); fire('down', k, e.repeat);
+  }, false);
+  window.addEventListener('keyup', function (e) {
+    var k = norm(e); if (!k) return;
+    e.preventDefault(); fire('up', k, false);
+  }, false);
+
+  /* Touch pad for phones and tablets */
+  window.addEventListener('touchstart', function () { document.documentElement.className = 'touch'; T.fit(); }, false);
+  var btns = document.querySelectorAll('.pb');
+  for (var i = 0; i < btns.length; i++) (function (b) {
+    var k = b.getAttribute('data-k');
+    function on(e) { e.preventDefault(); b.className = 'pb on'; fire('down', k, false); }
+    function off(e) { e.preventDefault(); b.className = 'pb'; fire('up', k, false); }
+    b.addEventListener('touchstart', on, false); b.addEventListener('touchend', off, false); b.addEventListener('touchcancel', off, false);
+    b.addEventListener('mousedown', on, false); b.addEventListener('mouseup', off, false); b.addEventListener('mouseleave', off, false);
+  })(btns[i]);
+  document.getElementById('exit').addEventListener('click', function () { T.exit(); }, false);
+
+  T.exit = function () { window.location.href = 'index.html'; };
+
+  /* Scale the 960x540 canvas to fit the screen */
+  T.fit = function () {
+    var r = Math.min(window.innerWidth / T.W, window.innerHeight / T.H);
+    cv.style.width = Math.floor(T.W * r) + 'px'; cv.style.height = Math.floor(T.H * r) + 'px';
+  };
+  window.addEventListener('resize', T.fit, false); T.fit();
+
+
+  /* 2D / 3D view: ?v=2d or ?v=3d, remembered, default 3d. Press V (or the 2D/3D pad button) to switch. */
+  T.view = function () {
+    var m = /[?&]v=(2d|3d)/.exec(window.location.search);
+    if (m) return m[1];
+    return T.store.get('view', '3d') === '2d' ? '2d' : '3d';
+  };
+  T.dual = false;
+  T.pick = function (d2, d3) {
+    T.dual = true; var vw = document.getElementById('vw'); if (vw) vw.style.display = '';
+    return function () { if (T.view() === '2d') d2(); else d3(); };
+  };
+  T.on(function (type, key) {
+    if (type !== 'down' || key !== 'view' || !T.dual) return;
+    var n = T.view() === '2d' ? '3d' : '2d'; T.store.set('view', n);
+    if (window.history && history.replaceState) { try { history.replaceState(null, '', window.location.pathname); } catch (e) { /* ignore */ } }
+    T.toast('View: ' + n.toUpperCase(), 1500);
+  });
+
+  T.loop = function (update, draw) {
+    var last = 0;
+    function frame(now) {
+      if (!last) last = now;
+      var dt = Math.min(0.05, Math.max(0, (now - last) / 1000)); last = now;
+      update(dt); draw();
+      window.requestAnimationFrame(frame);
+    }
+    window.requestAnimationFrame(frame);
+  };
+
+  T.toast = function (msg, ms) {
+    var el = document.getElementById('toast'); el.textContent = msg; el.style.opacity = 1;
+    clearTimeout(T._tt); T._tt = setTimeout(function () { el.style.opacity = 0; }, ms || 4000);
+  };
+
+  T.store = {
+    get: function (k, d) { try { var v = window.localStorage.getItem('tvarcade_' + k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } },
+    set: function (k, v) { try { window.localStorage.setItem('tvarcade_' + k, JSON.stringify(v)); } catch (e) { /* ignore */ } }
+  };
+
+  T.ac = function () { try { if (!actx) actx = new (window.AudioContext || window.webkitAudioContext)(); return actx; } catch (e) { return null; } };
+  T.setMuted = function (m) { muted = !!m; };
+  T.isMuted = function () { return muted; };
+  T.beep = function (freq, dur, type, vol, slide) {
+    if (muted) return;
+    try {
+      if (!actx) actx = new (window.AudioContext || window.webkitAudioContext)();
+      var t = actx.currentTime, o = actx.createOscillator(), g = actx.createGain();
+      o.type = type || 'square'; o.frequency.setValueAtTime(freq, t);
+      if (slide) o.frequency.linearRampToValueAtTime(slide, t + dur);
+      g.gain.setValueAtTime(vol || 0.1, t); g.gain.linearRampToValueAtTime(0, t + dur);
+      o.connect(g); g.connect(actx.destination); o.start(t); o.stop(t + dur);
+    } catch (e) { /* no audio */ }
+  };
+
+  /* Text with a dark outline so it reads on any background */
+  T.text = function (s, x, y, size, color, align) {
+    var c = T.ctx; c.font = 'bold ' + size + 'px Arial, Helvetica, sans-serif'; c.textAlign = align || 'center'; c.textBaseline = 'middle';
+    c.lineWidth = Math.max(3, size / 6); c.strokeStyle = 'rgba(8,12,40,.85)'; c.lineJoin = 'round'; c.strokeText(s, x, y);
+    c.fillStyle = color || '#fff'; c.fillText(s, x, y);
+  };
+  T.panel = function (title, lines, accent) {
+    var c = T.ctx; c.fillStyle = 'rgba(8,12,40,.72)'; c.fillRect(0, 0, T.W, T.H);
+    T.text(title, T.W / 2, T.H * 0.30, 64, accent || '#ffd21f');
+    for (var i = 0; i < lines.length; i++) T.text(lines[i], T.W / 2, T.H * 0.46 + i * 38, 26, '#dfe5ff');
+  };
+  T.rnd = function (a, b) { return a + Math.random() * (b - a); };
+  T.clamp = function (v, a, b) { return Math.max(a, Math.min(b, v)); };
+
+  window.setTimeout(function () { T.toast(T.hint, 6000); }, 600);
+  return T;
+})();
+</script>
+<script>
+(function () {
+  var c = TV.ctx, W = TV.W, H = TV.H, TAU = Math.PI * 2;
+  var FONT = '"Segoe UI",Tahoma,Arial,sans-serif', EMO = '"Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif';
+  var kidName = TV.store.get('kidos_name', ''), files = TV.store.get('kidos_files', []), t = 0, cur = null, sel = 0, pr = null, toast = '', toastT = 0, textSink = null;
+  if (!files || !files.length) files = [];
+  function saveFiles() { TV.store.set('kidos_files', files); }
+  function say(s) { toast = s; toastT = 2; }
+
+  /* ------------------------------------------------------------ drawing helpers */
+  function tx(s, x, y, size, col, al, bold) { c.font = (bold === false ? '' : 'bold ') + size + 'px ' + FONT; c.fillStyle = col || '#222'; c.textAlign = al || 'left'; c.textBaseline = 'middle'; c.fillText(s, x, y); }
+  function emo(s, x, y, size) { c.font = size + 'px ' + EMO; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillStyle = '#000'; c.fillText(s, x, y); }
+  function rr(x, y, w, h, r) { c.beginPath(); c.moveTo(x + r, y); c.lineTo(x + w - r, y); c.quadraticCurveTo(x + w, y, x + w, y + r); c.lineTo(x + w, y + h - r); c.quadraticCurveTo(x + w, y + h, x + w - r, y + h); c.lineTo(x + r, y + h); c.quadraticCurveTo(x, y + h, x, y + h - r); c.lineTo(x, y + r); c.quadraticCurveTo(x, y, x + r, y); c.closePath(); }
+  function btn(x, y, w, h, label, on, fill) { rr(x, y, w, h, 10); c.fillStyle = on ? '#ffd23f' : (fill || '#ffffff'); c.fill(); c.lineWidth = on ? 4 : 2; c.strokeStyle = on ? '#7f5af0' : '#b9b9d4'; c.stroke(); var fs = Math.min(22, h * 0.5); c.font = 'bold ' + fs + 'px ' + FONT; while (fs > 11 && c.measureText(label).width > w - 10) { fs--; c.font = 'bold ' + fs + 'px ' + FONT; } tx(label, x + w / 2, y + h / 2 + 1, fs, '#222', 'center'); }
+  function bg() { var g = c.createLinearGradient(0, 0, W, H); g.addColorStop(0, '#4facfe'); g.addColorStop(0.6, '#7f5af0'); g.addColorStop(1, '#f093fb'); c.fillStyle = g; c.fillRect(0, 0, W, H); }
+  function titleBar(icon, title, hint) {
+    var g = c.createLinearGradient(0, 0, W, 0); g.addColorStop(0, '#5b6cff'); g.addColorStop(1, '#8e5bff'); c.fillStyle = g; c.fillRect(0, 0, W, 40);
+    emo(icon, 28, 21, 24); tx(title, 52, 21, 22, '#fff'); tx(hint || '', W - 14, 21, 15, '#ffffffcc', 'right', false);
+  }
+  function wrap(text, maxW, size) {
+    var lines = [], para = String(text).split('\n'), i, j, words, line, test;
+    c.font = size + 'px ' + FONT;
+    for (i = 0; i < para.length; i++) {
+      words = para[i].split(' '); line = '';
+      for (j = 0; j < words.length; j++) {
+        test = line ? line + ' ' + words[j] : words[j];
+        if (c.measureText(test).width > maxW && line) { lines.push(line); line = words[j]; } else line = test;
+      }
+      lines.push(line);
+    }
+    return lines;
+  }
+
+  /* ------------------------------------------------------------ on-screen keyboard (+ real keyboard) */
+  var KROWS = ['1234567890', 'qwertyuiop', "asdfghjkl'", 'zxcvbnm,.!?'], kb = { r: 1, c: 0, caps: true };
+  function kbRect(r, ci, y0) {
+    var kw = 62, kh = 42, gap = 6, n, x, w;
+    if (r < 4) { n = KROWS[r].length; x = (W - (n * (kw + gap) - gap)) / 2 + ci * (kw + gap); return { x: x, y: y0 + r * (kh + gap), w: kw, h: kh }; }
+    var ws = [120, 300, 120, 120], tot = 120 + 300 + 120 + 120 + gap * 3, xx = (W - tot) / 2, k; for (k = 0; k < ci; k++) xx += ws[k] + gap;
+    return { x: xx, y: y0 + 4 * (kh + gap), w: ws[ci], h: kh };
+  }
+  function kbLen(r) { return r < 4 ? KROWS[r].length : 4; }
+  function kbDraw(y0) {
+    var r, ci, rc, label, n, s = ['Shift', 'Space', 'Delete', 'Done'];
+    for (r = 0; r < 5; r++) { n = kbLen(r); for (ci = 0; ci < n; ci++) { rc = kbRect(r, ci, y0); label = r < 4 ? (kb.caps ? KROWS[r].charAt(ci).toUpperCase() : KROWS[r].charAt(ci)) : s[ci]; btn(rc.x, rc.y, rc.w, rc.h, label, kb.r === r && kb.c === ci, r === 4 && ci === 3 ? '#b8f5c0' : r === 4 && ci === 2 ? '#ffd1d1' : '#fff'); } }
+  }
+  function kbMove(key) {
+    var oldN = kbLen(kb.r), frac;
+    if (key === 'left') kb.c = (kb.c + oldN - 1) % oldN; else if (key === 'right') kb.c = (kb.c + 1) % oldN;
+    else if (key === 'up' || key === 'down') {
+      frac = oldN > 1 ? kb.c / (oldN - 1) : 0; kb.r = (kb.r + (key === 'down' ? 1 : 4)) % 5; kb.c = Math.round(frac * (kbLen(kb.r) - 1));
+    }
+  }
+  function kbPress(sink) {     /* sink: {ch(s), del(), done()} */
+    if (kb.r < 4) { var ch = KROWS[kb.r].charAt(kb.c); if (kb.caps && kb.r > 0) ch = ch.toUpperCase(); sink.ch(ch); if (kb.caps && sink.autoLower) kb.caps = false; }
+    else if (kb.c === 0) kb.caps = !kb.caps; else if (kb.c === 1) sink.ch(' '); else if (kb.c === 2) sink.del(); else sink.done();
+    TV.beep(500, 0.03, 'triangle', 0.06);
+  }
+  window.addEventListener('keydown', function (e) {     /* a real keyboard types directly */
+    if (!textSink || e.ctrlKey || e.metaKey || e.altKey) return;
+    var k = e.key;
+    if (k && k.length === 1 && k !== ' ') { textSink.ch(k); e.preventDefault(); e.stopImmediatePropagation(); }
+    else if (k === ' ') { textSink.ch(' '); e.preventDefault(); e.stopImmediatePropagation(); }
+    else if (k === 'Backspace') { textSink.del(); e.preventDefault(); e.stopImmediatePropagation(); }
+  }, true);
+
+  /* a full-screen "type something" box */
+  function promptText(title, init, max, cb) {
+    pr = { title: title, text: init || '', max: max || 30, cb: cb, fresh: !!init };
+    kb.r = 1; kb.c = 0; kb.caps = !init;
+    textSink = { ch: function (ch) { if (pr.fresh) { pr.text = ''; pr.fresh = false; } if (pr.text.length < pr.max) pr.text += ch; }, del: function () { if (pr.fresh) { pr.text = ''; pr.fresh = false; return; } pr.text = pr.text.slice(0, -1); }, done: function () { finishPrompt(true); }, autoLower: true };
+  }
+  function finishPrompt(ok) { var p = pr; pr = null; textSink = (cur && cur.sink) ? cur.sink() : null; if (p.cb) p.cb(ok ? p.text : null); }
+  function drawPrompt() {
+    bg(); c.fillStyle = 'rgba(255,255,255,0.92)'; rr(60, 30, W - 120, 200, 18); c.fill();
+    tx(pr.title, W / 2, 70, 30, '#5b3fd0', 'center'); rr(100, 110, W - 200, 70, 12); c.fillStyle = '#fff'; c.fill(); c.strokeStyle = '#7f5af0'; c.lineWidth = 3; c.stroke();
+    tx(pr.text + (Math.floor(t * 2) % 2 ? '|' : ''), W / 2, 146, 34, '#222', 'center'); tx('Arrows + OK, or use a keyboard. Back: cancel', W / 2, 206, 16, '#666', 'center', false);
+    kbDraw(250);
+  }
+  function promptKey(type, key) {
+    if (type !== 'down') return;
+    if (key === 'back') { finishPrompt(false); return; }
+    if (key === 'ok') kbPress(textSink); else kbMove(key);
+  }
+
+  /* ------------------------------------------------------------ file storage */
+  function putFile(name, type, content) {
+    var i, f; name = String(name).replace(/[^A-Za-z0-9 _\-]/g, '').substr(0, 30) || 'Untitled';
+    for (i = 0; i < files.length; i++) if (files[i].n === name && files[i].t === type) { files[i].c = content; files[i].d = Date.now(); return trySave(); }
+    if (files.length >= 40) return 'Too many files! Delete some in My Files.';
+    files.unshift({ n: name, t: type, c: content, d: Date.now() }); return trySave();
+  }
+  function trySave() { try { saveFiles(); return ''; } catch (e) { return 'Could not save (storage is full)'; } }
+
+  /* ------------------------------------------------------------ apps */
+  var APPS = [];
+
+  /* ---- Notepad ---- */
+  var note = { text: '', name: '', menu: false, mi: 0 };
+  APPS.push({
+    icon: '📝', name: 'Notepad',
+    enter: function (file) { note.text = file ? file.c : ''; note.name = file ? file.n : ''; note.menu = false; kb.r = 1; kb.c = 0; kb.caps = !note.text; textSink = this.sink(); },
+    sink: function () { return { ch: function (ch) { if (note.text.length < 1500) { note.text += ch; if (ch === '.' || ch === '!' || ch === '?') kb.caps = true; } }, del: function () { note.text = note.text.slice(0, -1); }, done: function () { note.menu = true; note.mi = 0; }, autoLower: true }; },
+    key: function (type, key) {
+      if (type !== 'down') return;
+      var self = this, items = ['Save', 'New note', 'Add a new line', 'Back to typing', 'Exit'];
+      if (note.menu) {
+        if (key === 'up') note.mi = (note.mi + 4) % 5; else if (key === 'down') note.mi = (note.mi + 1) % 5; else if (key === 'back') note.menu = false;
+        else if (key === 'ok') {
+          if (note.mi === 0) { promptText('Name your note', note.name || 'My note', 24, function (v) { if (v === null) { note.menu = true; return; } var e = putFile(v, 'txt', note.text); note.name = v; say(e || 'Saved!'); note.menu = false; }); }
+          else if (note.mi === 1) { note.text = ''; note.name = ''; note.menu = false; }
+          else if (note.mi === 2) { note.text += '\n'; note.menu = false; }
+          else if (note.mi === 3) note.menu = false; else close();
+        }
+        return;
+      }
+      if (key === 'back') { note.menu = true; note.mi = 0; return; }
+      if (key === 'ok') kbPress(textSink); else kbMove(key);
+    },
+    draw: function () {
+      bg(); titleBar(this.icon, 'Notepad' + (note.name ? ' - ' + note.name : ''), 'Done = menu (save)');
+      c.fillStyle = '#fffef4'; rr(30, 52, W - 60, 214, 10); c.fill(); c.strokeStyle = '#c9c9a0'; c.lineWidth = 2; c.stroke();
+      var lines = wrap(note.text + (Math.floor(t * 2) % 2 ? '|' : ' '), W - 90, 24), i, start = Math.max(0, lines.length - 7);
+      for (i = start; i < lines.length; i++) tx(lines[i], 46, 76 + (i - start) * 30, 24, '#222', 'left', false);
+      kbDraw(282);
+      if (note.menu) { c.fillStyle = 'rgba(0,0,0,0.5)'; c.fillRect(0, 0, W, H); c.fillStyle = '#fff'; rr(300, 110, 360, 290, 16); c.fill(); var m = ['💾 Save', '✨ New note', '↵ Add a new line', '✏️ Back to typing', '✖ Exit']; for (i = 0; i < 5; i++) btn(320, 126 + i * 54, 320, 46, m[i], note.mi === i); }
+    }
+  });
+
+  /* ---- Paint ---- */
+  var PC = ['#e74c3c', '#e67e22', '#f1c40f', '#2ecc71', '#3498db', '#9b59b6', '#ff69b4', '#8d5524', '#000000'], PSZ = [4, 8, 14, 26];
+  var pn = { cv: null, x: 320, y: 190, pen: false, col: 0, sz: 1, er: false, menu: false, mi: 0, hh: 0, name: '' };
+  function pnClear() { var g = pn.cv.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, 640, 380); }
+  APPS.push({
+    icon: '🎨', name: 'Paint',
+    enter: function (file) {
+      if (!pn.cv) { pn.cv = document.createElement('canvas'); pn.cv.width = 640; pn.cv.height = 380; }
+      pnClear(); pn.x = 320; pn.y = 190; pn.pen = false; pn.menu = false; pn.name = file ? file.n : '';
+      if (file && file.c) { var im = new Image(); im.onload = function () { pn.cv.getContext('2d').drawImage(im, 0, 0, 640, 380); }; im.src = file.c; }
+    },
+    key: function (type, key) {
+      if (type !== 'down') return;
+      if (pn.menu) {
+        if (key === 'up') pn.mi = (pn.mi + 3) % 4; else if (key === 'down') pn.mi = (pn.mi + 1) % 4; else if (key === 'back') pn.menu = false;
+        else if (key === 'ok') {
+          if (pn.mi === 0) promptText('Name your picture', pn.name || 'My picture', 24, function (v) { if (v === null) return; pn.name = v; var e = putFile(v, 'png', pn.cv.toDataURL('image/png')); say(e || 'Picture saved!'); pn.menu = false; });
+          else if (pn.mi === 1) { pnClear(); pn.menu = false; } else if (pn.mi === 2) pn.menu = false; else close();
+        }
+        return;
+      }
+      if (key === 'back') { pn.menu = true; pn.mi = 0; pn.pen = false; }
+      else if (key === 'ok') { pn.pen = !pn.pen; if (pn.pen) { var g = pn.cv.getContext('2d'); g.fillStyle = pn.er ? '#fff' : PC[pn.col]; g.beginPath(); g.arc(pn.x, pn.y, PSZ[pn.sz] / 2, 0, TAU); g.fill(); } TV.beep(pn.pen ? 700 : 400, 0.05, 'triangle', 0.07); }
+      else if (key === 'k1') { pn.col = (pn.col + 1) % PC.length; pn.er = false; } else if (key === 'k2') pn.sz = (pn.sz + 1) % PSZ.length; else if (key === 'k3') pn.er = !pn.er;
+      else if (key === 'k4') { pnClear(); say('Cleared'); }
+    },
+    update: function (dt) {
+      if (pn.menu) return;
+      var h = TV.held, dx = (h.right ? 1 : 0) - (h.left ? 1 : 0), dy = (h.down ? 1 : 0) - (h.up ? 1 : 0), ox = pn.x, oy = pn.y, sp;
+      if (dx || dy) pn.hh = Math.min(1.5, pn.hh + dt); else pn.hh = 0;
+      sp = 110 + pn.hh * 260; pn.x = Math.max(0, Math.min(639, pn.x + dx * sp * dt)); pn.y = Math.max(0, Math.min(379, pn.y + dy * sp * dt));
+      if (pn.pen && (pn.x !== ox || pn.y !== oy)) { var g = pn.cv.getContext('2d'); g.strokeStyle = pn.er ? '#fff' : PC[pn.col]; g.lineWidth = PSZ[pn.sz]; g.lineCap = 'round'; g.beginPath(); g.moveTo(ox, oy); g.lineTo(pn.x, pn.y); g.stroke(); }
+    },
+    draw: function () {
+      var i, ox = 260, oy = 56;
+      bg(); titleBar(this.icon, 'Paint', 'Back: menu (save / clear / exit)');
+      c.fillStyle = 'rgba(255,255,255,0.9)'; rr(14, 52, 232, 470, 12); c.fill();
+      tx('Colours (key 1)', 130, 74, 16, '#444', 'center');
+      for (i = 0; i < PC.length; i++) { var sx = 50 + (i % 3) * 66, sy = 112 + Math.floor(i / 3) * 52; c.fillStyle = PC[i]; c.beginPath(); c.arc(sx, sy, 20, 0, TAU); c.fill(); if (i === pn.col && !pn.er) { c.strokeStyle = '#7f5af0'; c.lineWidth = 5; c.stroke(); } }
+      tx('Size (key 2)', 130, 280, 16, '#444', 'center');
+      for (i = 0; i < 4; i++) { c.fillStyle = i === pn.sz ? '#7f5af0' : '#999'; c.beginPath(); c.arc(50 + i * 52, 322, PSZ[i] / 2 + 2, 0, TAU); c.fill(); }
+      tx(pn.er ? 'Eraser ON (key 3)' : 'Eraser (key 3)', 130, 372, 16, pn.er ? '#c0392b' : '#444', 'center');
+      tx(pn.pen ? '✏ Drawing' : 'Pen is up', 130, 412, 22, pn.pen ? '#2e9d4f' : '#888', 'center');
+      tx('OK: pen down / up', 130, 446, 15, '#555', 'center', false); tx('Arrows move the pen', 130, 468, 15, '#555', 'center', false); tx('Key 4: clear page', 130, 490, 15, '#555', 'center', false);
+      c.drawImage(pn.cv, ox, oy); c.strokeStyle = '#fff'; c.lineWidth = 3; c.strokeRect(ox, oy, 640, 380);
+      var cx = ox + pn.x, cy = oy + pn.y; c.strokeStyle = pn.pen ? '#e53935' : '#333'; c.lineWidth = 2; c.beginPath(); c.arc(cx, cy, Math.max(5, PSZ[pn.sz] / 2 + 1), 0, TAU); c.moveTo(cx - 14, cy); c.lineTo(cx + 14, cy); c.moveTo(cx, cy - 14); c.lineTo(cx, cy + 14); c.stroke();
+      if (pn.menu) { c.fillStyle = 'rgba(0,0,0,0.5)'; c.fillRect(0, 0, W, H); c.fillStyle = '#fff'; rr(300, 130, 360, 250, 16); c.fill(); var m = ['💾 Save picture', '🗑 Clear page', '🎨 Keep painting', '✖ Exit']; for (i = 0; i < 4; i++) btn(320, 146 + i * 56, 320, 46, m[i], pn.mi === i); }
+    }
+  });
+
+  /* ---- Turtle coder ---- */
+  function runTurtle(code, cv) {
+    var g = cv.getContext('2d'), toks, x = cv.width / 2, y = cv.height / 2, ang = -90, pen = true, color = '#3498db', size = 2, steps = 0, LIMIT = 30000;
+    g.fillStyle = '#fff'; g.fillRect(0, 0, cv.width, cv.height);
+    toks = code.replace(/\[/g, ' [ ').replace(/\]/g, ' ] ').split(/\s+/).filter(function (s) { return s; }).map(function (s) { return s.toLowerCase(); });
+    function grab(tk, j) { var d = 1, out = [], k; if (tk[j] !== '[') throw new Error('Expected [ after repeat number'); j++; while (j < tk.length) { k = tk[j++]; if (k === '[') d++; else if (k === ']') { d--; if (d === 0) return [out, j]; } out.push(k); } throw new Error('Missing ]'); }
+    function move(n) { var nx = x + Math.cos(ang * Math.PI / 180) * n, ny = y + Math.sin(ang * Math.PI / 180) * n; if (pen) { g.strokeStyle = color; g.lineWidth = size; g.lineCap = 'round'; g.beginPath(); g.moveTo(x, y); g.lineTo(nx, ny); g.stroke(); } x = nx; y = ny; }
+    function num(v) { var n = parseFloat(v); if (isNaN(n)) throw new Error('I need a number, but got "' + (v === undefined ? 'nothing' : v) + '"'); return n; }
+    function exec(tk) {
+      var j = 0, cmd, n, blk, r, i;
+      while (j < tk.length) {
+        if (++steps > LIMIT) throw new Error('That is too many steps!');
+        cmd = tk[j++];
+        if (cmd === 'forward' || cmd === 'fd') move(num(tk[j++])); else if (cmd === 'back' || cmd === 'bk') move(-num(tk[j++]));
+        else if (cmd === 'left' || cmd === 'lt') ang -= num(tk[j++]); else if (cmd === 'right' || cmd === 'rt') ang += num(tk[j++]);
+        else if (cmd === 'penup' || cmd === 'pu') pen = false; else if (cmd === 'pendown' || cmd === 'pd') pen = true;
+        else if (cmd === 'color') color = tk[j++]; else if (cmd === 'size') size = Math.max(1, Math.min(30, num(tk[j++])));
+        else if (cmd === 'repeat') { n = Math.min(500, num(tk[j++])); r = grab(tk, j); blk = r[0]; j = r[1]; for (i = 0; i < n; i++) exec(blk); }
+        else throw new Error('I do not know the word "' + cmd + '"');
+      }
+    }
+    exec(toks);
+  }
+  var TT = ['forward 50', 'forward 100', 'back 50', 'left 90', 'right 90', 'left 45', 'right 45', 'right 144', 'right 60', 'right 10', 'repeat 4 [', 'repeat 5 [', 'repeat 6 [', 'repeat 36 [', ']', 'color red', 'color blue', 'color green', 'color purple', 'color orange', 'color pink', 'size 2', 'size 5', 'penup', 'pendown'];
+  var TA = ['RUN', 'UNDO', 'CLEAR', 'EXAMPLE', 'SAVE', 'EXIT'], EXS = ['repeat 4 [ forward 100 right 90 ]', 'color red size 3 repeat 5 [ forward 120 right 144 ]', 'color purple repeat 36 [ right 10 repeat 4 [ forward 60 right 90 ] ]', 'size 4 repeat 6 [ color orange forward 80 right 60 color green forward 40 ]'];
+  var tu = { cv: null, prog: [], g: 0, msg: '', name: '', ex: 0 };
+  function tuRun() { try { runTurtle(tu.prog.join(' '), tu.cv); tu.msg = 'Done!'; } catch (e) { tu.msg = e.message; } }
+  APPS.push({
+    icon: '🐢', name: 'Turtle Coder',
+    enter: function (file) {
+      if (!tu.cv) { tu.cv = document.createElement('canvas'); tu.cv.width = 300; tu.cv.height = 250; }
+      tu.prog = file && file.c ? file.c.split(/\s+/).filter(function (s) { return s; }) : []; tu.name = file ? file.n : ''; tu.msg = ''; tu.g = 0;
+      var g = tu.cv.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, 300, 250); if (tu.prog.length) tuRun();
+    },
+    key: function (type, key) {
+      if (type !== 'down') return;
+      var n = TT.length + TA.length, cols = 8, r, a;
+      if (key === 'back') { close(); return; }
+      if (key === 'left') tu.g = (tu.g + n - 1) % n; else if (key === 'right') tu.g = (tu.g + 1) % n;
+      else if (key === 'up') { tu.g = tu.g - cols; if (tu.g < 0) tu.g = Math.min(n - 1, tu.g + Math.ceil(n / cols) * cols); }
+      else if (key === 'down') { tu.g = tu.g + cols; if (tu.g >= n) tu.g = tu.g % cols; }
+      else if (key === 'k1') tuRun();
+      else if (key === 'ok') {
+        if (tu.g < TT.length) { var w = TT[tu.g].split(' '), i; for (i = 0; i < w.length; i++) tu.prog.push(w[i]); TV.beep(500 + tu.g * 10, 0.04, 'triangle', 0.06); }
+        else {
+          a = TA[tu.g - TT.length];
+          if (a === 'RUN') tuRun(); else if (a === 'UNDO') { if (tu.prog.length) { var last = tu.prog.pop(); if (/^\d+$/.test(last) || last === '[') { tu.prog.pop(); } else if (last === ']') { /* keep simple */ } } }
+          else if (a === 'CLEAR') { tu.prog = []; tu.msg = ''; var g = tu.cv.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, 300, 250); }
+          else if (a === 'EXAMPLE') { tu.prog = EXS[tu.ex % EXS.length].split(' '); tu.ex++; tuRun(); }
+          else if (a === 'SAVE') promptText('Name your project', tu.name || 'My code', 24, function (v) { if (v === null) return; tu.name = v; var e = putFile(v, 'code', tu.prog.join(' ')); say(e || 'Saved!'); });
+          else close();
+        }
+      }
+    },
+    draw: function () {
+      var i, n = TT.length + TA.length, cols = 8, lines, label, x, y, on;
+      bg(); titleBar(this.icon, 'Turtle Coder' + (tu.name ? ' - ' + tu.name : ''), 'OK: add a word   Back: exit');
+      c.fillStyle = 'rgba(255,255,255,0.92)'; rr(14, 50, 580, 250, 12); c.fill(); tx('My program', 30, 68, 16, '#5b3fd0');
+      lines = wrap(tu.prog.length ? tu.prog.join(' ') : 'Pick words below to teach the turtle. Try EXAMPLE!', 548, 20);
+      for (i = 0; i < Math.min(8, lines.length); i++) tx(lines[i], 30, 96 + i * 26, 20, '#222', 'left', false);
+      if (tu.msg) tx(tu.msg, 30, 284, 16, tu.msg === 'Done!' ? '#2e9d4f' : '#c0392b');
+      c.fillStyle = '#fff'; c.fillRect(608, 50, 330, 250); c.drawImage(tu.cv, 623, 50); c.strokeStyle = '#fff'; c.lineWidth = 3; c.strokeRect(608, 50, 330, 250);
+      for (i = 0; i < n; i++) { x = 26 + (i % cols) * 112; y = 312 + Math.floor(i / cols) * 52; label = i < TT.length ? TT[i] : TA[i - TT.length]; on = i === tu.g; btn(x, y, 106, 46, label, on, i >= TT.length ? '#c9f0ff' : (/^repeat|^\]/.test(label) ? '#ffe9a8' : '#fff')); }
+    }
+  });
+
+  /* ---- Typing ---- */
+  var WORDS = ['cat', 'dog', 'sun', 'moon', 'star', 'tree', 'fish', 'bird', 'book', 'game', 'robot', 'house', 'water', 'happy', 'green', 'apple', 'music', 'pizza', 'clouds', 'rocket', 'planet', 'school', 'friend', 'garden', 'monkey', 'dragon', 'rainbow'];
+  var ty = { word: '', typed: '', score: 0, left: 90, run: false, best: TV.store.get('kidos_type_best', 0), bad: 0 };
+  function tyNext() { var w; do { w = WORDS[Math.floor(Math.random() * WORDS.length)]; } while (w === ty.word); ty.word = w; ty.typed = ''; }
+  APPS.push({
+    icon: '⌨️', name: 'Typing',
+    enter: function () { ty.run = false; ty.score = 0; ty.left = 90; ty.typed = ''; ty.word = ''; kb.r = 1; kb.c = 0; kb.caps = false; textSink = this.sink(); },
+    sink: function () { return { ch: function (ch) { if (!ty.run) return; ch = ch.toLowerCase(); if (ch === ty.word.charAt(ty.typed.length)) { ty.typed += ch; TV.beep(600, 0.03, 'triangle', 0.06); if (ty.typed === ty.word) { ty.score++; tyNext(); TV.beep(900, 0.08, 'triangle', 0.09); } } else { ty.bad = 0.25; TV.beep(160, 0.08, 'sawtooth', 0.06); } }, del: function () { ty.typed = ty.typed.slice(0, -1); }, done: function () { } }; },
+    key: function (type, key) {
+      if (type !== 'down') return;
+      if (key === 'back') { close(); return; }
+      if (!ty.run) { if (key === 'ok' || key === 'k1') { ty.run = true; ty.score = 0; ty.left = 90; tyNext(); } return; }
+      if (key === 'ok') kbPress(textSink); else kbMove(key);
+    },
+    update: function (dt) { if (ty.bad > 0) ty.bad -= dt; if (!ty.run) return; ty.left -= dt; if (ty.left <= 0) { ty.run = false; ty.left = 0; if (ty.score > ty.best) { ty.best = ty.score; TV.store.set('kidos_type_best', ty.best); } TV.beep(700, 0.3, 'triangle', 0.1); } },
+    draw: function () {
+      var i, wx;
+      bg(); titleBar(this.icon, 'Typing Practice', 'Back: exit');
+      c.fillStyle = 'rgba(255,255,255,0.92)'; rr(60, 56, W - 120, 190, 16); c.fill();
+      if (!ty.run) { tx(ty.left === 0 ? 'Time up! Score: ' + ty.score : 'Type each word before time runs out!', W / 2, 110, 30, '#5b3fd0', 'center'); tx('Press OK to start (90 seconds)', W / 2, 160, 24, '#222', 'center'); tx('Best score: ' + ty.best, W / 2, 205, 20, '#888', 'center'); }
+      else {
+        tx('Time ' + Math.ceil(ty.left) + 's    Score ' + ty.score + '    Best ' + ty.best, W / 2, 84, 20, '#555', 'center');
+        c.font = 'bold 72px ' + FONT; wx = W / 2 - c.measureText(ty.word).width / 2; c.textAlign = 'left'; c.textBaseline = 'middle';
+        for (i = 0; i < ty.word.length; i++) { c.fillStyle = i < ty.typed.length ? '#2e9d4f' : (ty.bad > 0 && i === ty.typed.length ? '#e53935' : '#222'); c.fillText(ty.word.charAt(i), wx, 150); wx += c.measureText(ty.word.charAt(i)).width; }
+        tx(ty.typed ? ty.typed : 'start typing...', W / 2, 222, 24, ty.typed ? '#2e9d4f' : '#aaa', 'center');
+      }
+      kbDraw(282);
+    }
+  });
+
+  /* ---- Calculator ---- */
+  var CK = ['7', '8', '9', '÷', '4', '5', '6', '×', '1', '2', '3', '−', '0', '.', 'C', '+', '='];
+  var ca = { expr: '', g: 0 };
+  function caPress(k) {
+    var e;
+    if (k === 'C') ca.expr = '';
+    else if (k === '=') { e = ca.expr.replace(/÷/g, '/').replace(/×/g, '*').replace(/−/g, '-'); if (/^[0-9+\-*\/. ]+$/.test(e)) { try { var v = Function('"use strict";return (' + e + ')')(); ca.expr = String(Math.round(v * 1e9) / 1e9); } catch (x) { ca.expr = 'Oops'; } } }
+    else { if (ca.expr === 'Oops') ca.expr = ''; if (ca.expr.length < 16) ca.expr += k; }
+  }
+  APPS.push({
+    icon: '🧮', name: 'Calculator',
+    enter: function () { ca.expr = ''; ca.g = 0; },
+    key: function (type, key) {
+      if (type !== 'down') return;
+      if (key === 'back') { close(); return; }
+      var r = ca.g === 16 ? 4 : Math.floor(ca.g / 4), cc = ca.g === 16 ? 0 : ca.g % 4;
+      if (key === 'left') { if (ca.g === 16) return; ca.g = r * 4 + (cc + 3) % 4; } else if (key === 'right') { if (ca.g === 16) return; ca.g = r * 4 + (cc + 1) % 4; }
+      else if (key === 'up') { r = (r + 4) % 5; ca.g = r === 4 ? 16 : r * 4 + cc; } else if (key === 'down') { r = (r + 1) % 5; ca.g = r === 4 ? 16 : r * 4 + cc; }
+      else if (key === 'ok') { caPress(CK[ca.g]); TV.beep(500, 0.03, 'triangle', 0.06); }
+    },
+    draw: function () {
+      var i, x, y, w, k;
+      bg(); titleBar(this.icon, 'Calculator', 'Back: exit');
+      c.fillStyle = '#222'; rr(300, 60, 360, 76, 12); c.fill(); tx(ca.expr || '0', 644, 98, 40, '#8f8', 'right');
+      for (i = 0; i < 17; i++) { k = CK[i]; w = i === 16 ? 360 : 84; x = i === 16 ? 300 : 300 + (i % 4) * 92; y = 152 + (i === 16 ? 4 : Math.floor(i / 4)) * 70; btn(x, y, w, 60, k, ca.g === i, '÷×−+'.indexOf(k) >= 0 ? '#ffd23f' : k === '=' ? '#b9a7ff' : '#fff'); }
+    }
+  });
+
+  /* ---- Learn about computers ---- */
+  var PARTS = [['🖥️', 'Monitor', 'shows pictures and words'], ['⌨️', 'Keyboard', 'lets you type letters and numbers'], ['🖱️', 'Mouse', 'lets you point and click'], ['🧠', 'CPU', 'is the brain that thinks very fast'], ['⚡', 'RAM', 'is short-term memory while the computer works'], ['💾', 'Hard drive / SSD', 'stores your files for a long time'], ['🔊', 'Speakers', 'play sounds and music'], ['📷', 'Webcam', 'lets others see you in video calls'], ['🔌', 'Motherboard', 'connects all the parts together'], ['🔋', 'Power supply', 'gives the computer electricity'], ['🌐', 'Internet', 'connects computers all around the world'], ['🖨️', 'Printer', 'puts what is on the screen onto paper']];
+  var le = { view: 'menu', mi: 0, pi: 0, ans: null, opts: [], q: 0, score: 0, asked: 0, pick: 0, done: false };
+  function leQuiz() { var a = PARTS[Math.floor(Math.random() * PARTS.length)], o = [a], p; while (o.length < 4) { p = PARTS[Math.floor(Math.random() * PARTS.length)]; if (o.indexOf(p) < 0) o.push(p); } o.sort(function () { return Math.random() - 0.5; }); le.ans = a; le.opts = o; le.pick = 0; le.done = false; }
+  APPS.push({
+    icon: '📚', name: 'Learn',
+    enter: function () { le.view = 'menu'; le.mi = 0; le.pi = 0; le.score = 0; le.asked = 0; },
+    key: function (type, key) {
+      if (type !== 'down') return;
+      if (le.view === 'menu') { if (key === 'back') close(); else if (key === 'up' || key === 'down') le.mi = 1 - le.mi; else if (key === 'ok') { le.view = le.mi ? 'quiz' : 'parts'; if (le.mi) { le.score = 0; le.asked = 0; leQuiz(); } } return; }
+      if (key === 'back') { le.view = 'menu'; return; }
+      if (le.view === 'parts') { if (key === 'left') le.pi = (le.pi + PARTS.length - 1) % PARTS.length; else if (key === 'right' || key === 'ok') le.pi = (le.pi + 1) % PARTS.length; return; }
+      if (le.done) { if (key === 'ok') leQuiz(); return; }
+      if (key === 'left' || key === 'right') le.pick = le.pick ^ 1; else if (key === 'up' || key === 'down') le.pick = (le.pick + 2) % 4;
+      else if (key === 'ok') { le.asked++; le.done = true; if (le.opts[le.pick] === le.ans) { le.score++; TV.beep(800, 0.1, 'triangle', 0.1); setTimeout(function () { TV.beep(1100, 0.15, 'triangle', 0.1); }, 100); } else TV.beep(200, 0.2, 'sawtooth', 0.08); }
+    },
+    draw: function () {
+      var i, p, x, y, ok;
+      bg(); titleBar(this.icon, 'Learn about computers', 'Back: ' + (le.view === 'menu' ? 'exit' : 'menu'));
+      if (le.view === 'menu') { btn(300, 150, 360, 90, '🔍  Computer parts', le.mi === 0); btn(300, 270, 360, 90, '❓  Quiz', le.mi === 1); tx('Up/Down choose, OK open', W / 2, 420, 20, '#fff', 'center'); }
+      else if (le.view === 'parts') {
+        p = PARTS[le.pi]; c.fillStyle = 'rgba(255,255,255,0.95)'; rr(180, 70, 600, 380, 22); c.fill();
+        emo(p[0], W / 2, 180, 110); tx(p[1], W / 2, 290, 52, '#5b3fd0', 'center'); var ls = wrap('It ' + p[2] + '.', 520, 30); for (i = 0; i < ls.length; i++) tx(ls[i], W / 2, 350 + i * 36, 30, '#333', 'center', false);
+        tx((le.pi + 1) + ' / ' + PARTS.length + '     Left / Right: next', W / 2, 480, 20, '#fff', 'center');
+      } else {
+        tx('Score: ' + le.score + ' / ' + le.asked, W / 2, 76, 26, '#fff', 'center'); var qs = wrap('Which one ' + le.ans[2] + '?', 800, 34); for (i = 0; i < qs.length; i++) tx(qs[i], W / 2, 128 + i * 40, 34, '#fff', 'center');
+        for (i = 0; i < 4; i++) {
+          x = 100 + (i % 2) * 400; y = 220 + Math.floor(i / 2) * 110; ok = le.done && le.opts[i] === le.ans;
+          btn(x, y, 360, 90, le.opts[i][0] + ' ' + le.opts[i][1], le.pick === i, le.done ? (ok ? '#b8f5c0' : (le.pick === i ? '#ffd1d1' : '#fff')) : '#fff');
+        }
+        if (le.done) tx(le.opts[le.pick] === le.ans ? 'Correct! Press OK for the next one' : 'Not quite - it is ' + le.ans[1] + '. Press OK', W / 2, 470, 24, '#fff', 'center');
+        else tx('Arrows choose, OK answers', W / 2, 470, 20, '#fff', 'center');
+      }
+    }
+  });
+
+  /* ---- My Files ---- */
+  var fi = { g: 0, del: false, img: null, imgName: '' };
+  APPS.push({
+    icon: '📁', name: 'My Files',
+    enter: function () { fi.g = 0; fi.del = false; },
+    key: function (type, key) {
+      if (type !== 'down') return;
+      if (key === 'back') { fi.del = false; close(); return; }
+      var n = files.length; if (!n) return;
+      if (key === 'up') { fi.g = (fi.g + n - 1) % n; fi.del = false; } else if (key === 'down') { fi.g = (fi.g + 1) % n; fi.del = false; }
+      else if (key === 'ok') { var f = files[fi.g]; fi.del = false; openFile(f); }
+      else if (key === 'k1') { if (fi.del) { files.splice(fi.g, 1); trySave(); fi.g = Math.max(0, Math.min(fi.g, files.length - 1)); fi.del = false; say('Deleted'); } else { fi.del = true; say('Press 1 again to delete'); } }
+    },
+    draw: function () {
+      var i, f, start, ic, y;
+      bg(); titleBar(this.icon, 'My Files', 'OK: open   1: delete   Back: exit');
+      c.fillStyle = 'rgba(255,255,255,0.93)'; rr(80, 56, W - 160, 450, 16); c.fill();
+      if (!files.length) { tx('No files yet. Make something with', W / 2, 250, 26, '#555', 'center'); tx('Paint, Notepad or Turtle Coder!', W / 2, 290, 26, '#555', 'center'); return; }
+      start = Math.max(0, Math.min(fi.g - 4, files.length - 9));
+      for (i = start; i < Math.min(files.length, start + 9); i++) {
+        f = files[i]; y = 72 + (i - start) * 48; if (i === fi.g) { c.fillStyle = fi.del ? '#ffd1d1' : '#ffe9a8'; rr(96, y - 4, W - 192, 44, 10); c.fill(); c.strokeStyle = '#7f5af0'; c.lineWidth = 3; c.stroke(); }
+        ic = f.t === 'png' ? '🖼️' : f.t === 'code' ? '🐢' : '📝'; emo(ic, 126, y + 18, 28); tx(f.n, 160, y + 19, 24, '#222'); tx(f.t === 'png' ? 'picture' : f.t === 'code' ? 'code' : 'note', W - 110, y + 19, 16, '#777', 'right', false);
+      }
+    }
+  });
+  var viewer = null;
+  function openFile(f) {
+    if (f.t === 'txt') openApp(0, f); else if (f.t === 'code') openApp(2, f); else openApp(1, f);
+  }
+
+  /* ------------------------------------------------------------ desktop */
+  function openApp(i, file) { cur = APPS[i]; textSink = null; if (cur.enter) cur.enter(file); }
+  function close() { cur = null; textSink = null; }
+  function desktopKey(type, key) {
+    if (type !== 'down') return;
+    var n = APPS.length;
+    if (key === 'back') { TV.exit(); return; }
+    if (key === 'left') sel = (sel + n - 1) % n; else if (key === 'right') sel = (sel + 1) % n;
+    else if (key === 'up') sel = (sel + n - 4) % n; else if (key === 'down') sel = (sel + 4) % n;
+    else if (key === 'ok') { TV.beep(600, 0.06, 'triangle', 0.08); openApp(sel); }
+  }
+  TV.on(function (type, key) {
+    if (pr) { promptKey(type, key); return; }
+    if (cur) { cur.key(type, key); return; }
+    desktopKey(type, key);
+  });
+  function drawDesktop() {
+    var i, x, y, now = new Date(), h = now.getHours(), m = now.getMinutes(), g;
+    bg();
+    c.fillStyle = 'rgba(255,255,255,0.08)'; for (i = 0; i < 8; i++) { c.beginPath(); c.arc(120 + i * 120 + Math.sin(t * 0.4 + i) * 20, 110 + (i % 3) * 120, 50 + (i % 3) * 14, 0, TAU); c.fill(); }
+    tx('Hello, ' + (kidName || 'Explorer') + '!', 40, 56, 40, '#fff'); tx('Choose a program with the arrows, press OK', 40, 96, 20, '#ffffffdd', 'left', false);
+    for (i = 0; i < APPS.length; i++) {
+      x = 70 + (i % 4) * 212; y = 150 + Math.floor(i / 4) * 170;
+      c.fillStyle = i === sel ? 'rgba(255,255,255,0.35)' : 'rgba(255,255,255,0.12)'; rr(x - 10, y - 10, 190, 150, 20); c.fill();
+      if (i === sel) { c.strokeStyle = '#ffd23f'; c.lineWidth = 6; rr(x - 10, y - 10, 190, 150, 20); c.stroke(); }
+      emo(APPS[i].icon, x + 85, y + 50 + (i === sel ? Math.sin(t * 6) * 4 : 0), i === sel ? 70 : 62); tx(APPS[i].name, x + 85, y + 112, 22, '#fff', 'center');
+    }
+    c.fillStyle = 'rgba(31,31,58,0.85)'; c.fillRect(0, H - 44, W, 44);
+    rr(8, H - 38, 120, 32, 10); c.fillStyle = '#ffd23f'; c.fill(); tx('🚀 KidOS', 68, H - 21, 18, '#222', 'center');
+    tx('OK: open     Back: leave KidOS     My Files: ' + files.length + ' saved', 150, H - 21, 15, '#ddd', 'left', false);
+    tx((h < 10 ? '0' : '') + h + ':' + (m < 10 ? '0' : '') + m, W - 16, H - 21, 20, '#fff', 'right');
+  }
+  function update(dt) {
+    t += dt; if (toastT > 0) toastT -= dt;
+    if (!pr && cur && cur.update) cur.update(dt);
+  }
+  function draw() {
+    if (pr) drawPrompt(); else if (cur) cur.draw(); else drawDesktop();
+    if (toastT > 0) { c.fillStyle = 'rgba(0,0,0,0.75)'; rr(W / 2 - 200, 52, 400, 44, 22); c.fill(); tx(toast, W / 2, 75, 22, '#fff', 'center'); }
+  }
+  if (!kidName) promptText('Hello! What is your name?', '', 14, function (v) { kidName = v ? v : 'Explorer'; TV.store.set('kidos_name', kidName); });
+  TV.loop(update, draw);
+})();
+</script>
+
+</body></html>

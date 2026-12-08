@@ -39,6 +39,13 @@
     <input id="url" type="text" placeholder="https://berry.gt.tc/" autocomplete="off">
     <button id="open" class="g">Open online arcade</button><button id="saveurl" class="g">Save address</button>
   </div>
+  <div class="box">
+    <div style="font-size:22px;margin-bottom:6px">Pen Pad: draw on Paint with your phone</div>
+    <p>Open the Pen Pad app on the phone (same Wi-Fi or hotspot as the TV). Type the address it shows, like 192.168.43.1:8080. Then the phone screen is the pen: draw in Paint and play every game.</p>
+    <label for="pen">Pen Pad address (ip:port)</label>
+    <input id="pen" type="text" placeholder="192.168.43.1:8080" autocomplete="off">
+    <button id="openpen">Open Pen Pad arcade</button>
+  </div>
   <a class="btn g" id="back" href="index.html">Back to games</a>
 </div>
 <script>
@@ -50,7 +57,9 @@
     var s = A.padStatus(), ok = s.indexOf('Connected') === 0;
     st.className = ok ? 'on' : 'off'; st.textContent = ok ? 'Connected' : 'Looking for the phone...'; dt.textContent = s;
   }
-  if (A) { ip.value = A.padHost(); url.value = A.getOnlineUrl(); }
+  var pen = document.getElementById('pen');
+  if (A) { ip.value = A.padHost(); url.value = A.getOnlineUrl(); if (A.getPenHost) pen.value = A.getPenHost(); }
+  document.getElementById('openpen').onclick = function () { if (A && A.openPen) A.openPen(pen.value.replace(/\s+/g, '')); };
   document.getElementById('save').onclick = function () { if (A) A.padConnect(ip.value.replace(/\s+/g, '')); poll(); };
   document.getElementById('auto').onclick = function () { ip.value = ''; if (A) A.padConnect(''); poll(); };
   document.getElementById('saveurl').onclick = function () { if (A) A.setOnlineUrl(url.value.replace(/\s+/g, '')); };

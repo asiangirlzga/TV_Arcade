@@ -1,0 +1,296 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Click to Spin</title>
+<style>
+  html,body{margin:0;height:100%;background:#0b1030;overflow:hidden;font-family:Arial,Helvetica,sans-serif;touch-action:none;-webkit-user-select:none;user-select:none}
+  #wrap{position:relative;width:100%;height:100%;display:-webkit-flex;display:flex;-webkit-align-items:center;align-items:center;-webkit-justify-content:center;justify-content:center}
+  canvas{display:block;background:#0b1030}
+  #toast{position:absolute;left:0;right:0;bottom:3%;text-align:center;color:#cfd6ff;font-size:18px;text-shadow:0 1px 3px #000;pointer-events:none;opacity:0;-webkit-transition:opacity .4s;transition:opacity .4s}
+  #pad{position:absolute;left:0;right:0;bottom:0;display:none;padding:12px;box-sizing:border-box;pointer-events:none;-webkit-justify-content:space-between;justify-content:space-between;-webkit-align-items:flex-end;align-items:flex-end}
+  .touch #pad{display:-webkit-flex;display:flex}
+  .pb{pointer-events:auto;width:68px;height:68px;border-radius:50%;background:rgba(255,255,255,.2);border:2px solid rgba(255,255,255,.45);color:#fff;font-size:24px;line-height:64px;text-align:center;margin:4px;display:inline-block;-webkit-tap-highlight-color:transparent}
+  .pb.on{background:rgba(255,255,255,.5)}
+  #exit{position:absolute;right:8px;top:6px;color:#fff;background:rgba(0,0,0,.35);border-radius:6px;padding:6px 10px;font-size:15px;display:none}
+  .touch #exit{display:block}
+</style></head>
+<body><div id="wrap">
+  <canvas id="c" width="960" height="540"></canvas>
+  <div id="toast"></div>
+  <div id="exit">Menu</div>
+  <div id="pad"><div><span class="pb" data-k="left">&#9664;</span><span class="pb" data-k="right">&#9654;</span></div>
+  <div><span class="pb" data-k="up">&#9650;</span><span class="pb" data-k="down">&#9660;</span><span class="pb" data-k="ok">OK</span><span class="pb" id="vw" data-k="view" style="display:none">2D/3D</span></div></div>
+</div>
+<script>
+'use strict';
+/* ---------- TV: input, loop, audio, helpers ---------- */
+var TV = (function () {
+  var T = {}, cv = document.getElementById('c'), handlers = [], held = {}, actx = null, muted = false;
+  T.cv = cv; T.ctx = cv.getContext('2d'); T.W = cv.width; T.H = cv.height; T.held = held; T.hint = "Menu: Up\/Down row, Left\/Right change, OK start. Game: OK spins the wheel. Back: menu.";
+
+  /* Turn any key (TV remote, keyboard, game pad app) into: left right up down ok back start */
+  function norm(e) {
+    var k = e.key, c = e.keyCode || e.which;
+    if (k === 'ArrowLeft' || c === 37 || c === 21 || k === 'a' || k === 'A') return 'left';
+    if (k === 'ArrowRight' || c === 39 || c === 22 || k === 'd' || k === 'D') return 'right';
+    if (k === 'ArrowUp' || c === 38 || c === 19 || k === 'w' || k === 'W') return 'up';
+    if (k === 'ArrowDown' || c === 40 || c === 20 || k === 's' || k === 'S') return 'down';
+    if (k === 'Enter' || c === 13 || c === 23 || k === ' ' || c === 32 || k === 'Select' || c === 96 || k === 'z' || k === 'Z') return 'ok';
+    if (k === 'Escape' || c === 27 || c === 8 || c === 4 || c === 461 || c === 10009 || c === 10182 || c === 97 || k === 'GoBack' || k === 'BrowserBack') return 'back';
+    if (k === '1' || c === 403 || k === 'q' || k === 'Q') return 'k1';
+    if (k === '2' || c === 405) return 'k2';
+    if (k === '3' || c === 404 || k === 'e' || k === 'E') return 'k3';
+    if (k === '4' || c === 406 || k === 'h' || k === 'H') return 'k4';
+    if (k === 'v' || k === 'V') return 'view';
+    if (k === 'p' || k === 'P' || c === 80 || c === 108 || c === 415 || c === 179) return 'start';
+    return '';
+  }
+  function fire(type, key, rep) {
+    if (type === 'down') { if (!rep) held[key] = true; } else held[key] = false;
+    for (var i = 0; i < handlers.length; i++) { try { handlers[i](type, key, !!rep); } catch (err) { if (window.console) console.error(err); } }
+  }
+  T.on = function (fn) { handlers.push(fn); };
+  T.fire = fire;
+  /* Absolute pen from the phone's Pen Pad: x,y in canvas pixels, down = pen touching, f = pressure 0..1 */
+  var penFns = []; T.penAware = false;
+  T.onPen = function (fn) { T.penAware = true; penFns.push(fn); };
+  T.firePen = function (nx, ny, isDown, f) {
+    var e = { x: Math.max(0, Math.min(1, nx)) * T.W, y: Math.max(0, Math.min(1, ny)) * T.H, down: !!isDown, f: f || 0 };
+    for (var i = 0; i < penFns.length; i++) { try { penFns[i](e); } catch (err) { if (window.console) console.error(err); } }
+  };
+  window.addEventListener('keydown', function (e) {
+    var k = norm(e); if (!k) return;
+    e.preventDefault(); fire('down', k, e.repeat);
+  }, false);
+  window.addEventListener('keyup', function (e) {
+    var k = norm(e); if (!k) return;
+    e.preventDefault(); fire('up', k, false);
+  }, false);
+
+  /* Touch pad for phones and tablets */
+  window.addEventListener('touchstart', function () { document.documentElement.className = 'touch'; T.fit(); }, false);
+  var btns = document.querySelectorAll('.pb');
+  for (var i = 0; i < btns.length; i++) (function (b) {
+    var k = b.getAttribute('data-k');
+    function on(e) { e.preventDefault(); b.className = 'pb on'; fire('down', k, false); }
+    function off(e) { e.preventDefault(); b.className = 'pb'; fire('up', k, false); }
+    b.addEventListener('touchstart', on, false); b.addEventListener('touchend', off, false); b.addEventListener('touchcancel', off, false);
+    b.addEventListener('mousedown', on, false); b.addEventListener('mouseup', off, false); b.addEventListener('mouseleave', off, false);
+  })(btns[i]);
+  document.getElementById('exit').addEventListener('click', function () { T.exit(); }, false);
+
+  T.exit = function () { window.location.href = 'index.html'; };
+
+  /* Scale the 960x540 canvas to fit the screen */
+  T.fit = function () {
+    var r = Math.min(window.innerWidth / T.W, window.innerHeight / T.H);
+    cv.style.width = Math.floor(T.W * r) + 'px'; cv.style.height = Math.floor(T.H * r) + 'px';
+  };
+  window.addEventListener('resize', T.fit, false); T.fit();
+
+
+  /* 2D / 3D view: ?v=2d or ?v=3d, remembered, default 3d. Press V (or the 2D/3D pad button) to switch. */
+  T.view = function () {
+    var m = /[?&]v=(2d|3d)/.exec(window.location.search);
+    if (m) return m[1];
+    return T.store.get('view', '3d') === '2d' ? '2d' : '3d';
+  };
+  T.dual = false;
+  T.pick = function (d2, d3) {
+    T.dual = true; var vw = document.getElementById('vw'); if (vw) vw.style.display = '';
+    return function () { if (T.view() === '2d') d2(); else d3(); };
+  };
+  T.on(function (type, key) {
+    if (type !== 'down' || key !== 'view' || !T.dual) return;
+    var n = T.view() === '2d' ? '3d' : '2d'; T.store.set('view', n);
+    if (window.history && history.replaceState) { try { history.replaceState(null, '', window.location.pathname); } catch (e) { /* ignore */ } }
+    T.toast('View: ' + n.toUpperCase(), 1500);
+  });
+
+  T.loop = function (update, draw) {
+    var last = 0;
+    function frame(now) {
+      if (!last) last = now;
+      var dt = Math.min(0.05, Math.max(0, (now - last) / 1000)); last = now;
+      update(dt); draw();
+      window.requestAnimationFrame(frame);
+    }
+    window.requestAnimationFrame(frame);
+  };
+
+  T.toast = function (msg, ms) {
+    var el = document.getElementById('toast'); el.textContent = msg; el.style.opacity = 1;
+    clearTimeout(T._tt); T._tt = setTimeout(function () { el.style.opacity = 0; }, ms || 4000);
+  };
+
+  T.store = {
+    get: function (k, d) { try { var v = window.localStorage.getItem('tvarcade_' + k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } },
+    set: function (k, v) { try { window.localStorage.setItem('tvarcade_' + k, JSON.stringify(v)); } catch (e) { /* ignore */ } }
+  };
+
+  T.ac = function () { try { if (!actx) actx = new (window.AudioContext || window.webkitAudioContext)(); return actx; } catch (e) { return null; } };
+  T.setMuted = function (m) { muted = !!m; };
+  T.isMuted = function () { return muted; };
+  T.beep = function (freq, dur, type, vol, slide) {
+    if (muted) return;
+    try {
+      if (!actx) actx = new (window.AudioContext || window.webkitAudioContext)();
+      var t = actx.currentTime, o = actx.createOscillator(), g = actx.createGain();
+      o.type = type || 'square'; o.frequency.setValueAtTime(freq, t);
+      if (slide) o.frequency.linearRampToValueAtTime(slide, t + dur);
+      g.gain.setValueAtTime(vol || 0.1, t); g.gain.linearRampToValueAtTime(0, t + dur);
+      o.connect(g); g.connect(actx.destination); o.start(t); o.stop(t + dur);
+    } catch (e) { /* no audio */ }
+  };
+
+  /* Text with a dark outline so it reads on any background */
+  T.text = function (s, x, y, size, color, align) {
+    var c = T.ctx; c.font = 'bold ' + size + 'px Arial, Helvetica, sans-serif'; c.textAlign = align || 'center'; c.textBaseline = 'middle';
+    c.lineWidth = Math.max(3, size / 6); c.strokeStyle = 'rgba(8,12,40,.85)'; c.lineJoin = 'round'; c.strokeText(s, x, y);
+    c.fillStyle = color || '#fff'; c.fillText(s, x, y);
+  };
+  T.panel = function (title, lines, accent) {
+    var c = T.ctx; c.fillStyle = 'rgba(8,12,40,.72)'; c.fillRect(0, 0, T.W, T.H);
+    T.text(title, T.W / 2, T.H * 0.30, 64, accent || '#ffd21f');
+    for (var i = 0; i < lines.length; i++) T.text(lines[i], T.W / 2, T.H * 0.46 + i * 38, 26, '#dfe5ff');
+  };
+  T.rnd = function (a, b) { return a + Math.random() * (b - a); };
+  T.clamp = function (v, a, b) { return Math.max(a, Math.min(b, v)); };
+
+  window.setTimeout(function () { T.toast(T.hint, 6000); }, 600);
+  return T;
+})();
+</script>
+<script>
+(function () {
+  var c = TV.ctx, W = TV.W, H = TV.H, TAU = Math.PI * 2;
+  var COLS = ['#ff5a8a', '#4aa3ff', '#ffd21f', '#43c463', '#b46bff', '#ff9a3c', '#1abc9c', '#e53935'];
+  var WHEELS = [
+    { name: 'Lucky Prizes', score: true, segs: [['10', 10], ['50', 50], ['Oops!', 0], ['25', 25], ['x2', -1], ['100', 100], ['+5', 5], ['20', 20], ['75', 75], ['Oops!', 0], ['30', 30], ['JACKPOT', 200]] },
+    { name: 'Fun Actions', score: true, segs: [['Dance!', 10], ['Sing!', 10], ['Jump 5', 10], ['Clap!', 10], ['Laugh!', 10], ['Spin around', 10], ['Hop!', 10], ['Silly face', 10]] },
+    { name: 'Yes or No', score: false, segs: [['YES', 0], ['NO', 0], ['YES', 0], ['NO', 0], ['MAYBE', 0], ['YES', 0], ['NO', 0], ['ASK AGAIN', 0]] }
+  ];
+  var ROUNDS = 5, PCOL = ['#ff5a8a', '#4aa3ff', '#43c463', '#ffb300'];
+  var st = TV.store.get('spin_cfg', { w: 0, p: 2 });
+  var wi = st.w >= 0 && st.w < WHEELS.length ? st.w : 0, np = st.p >= 1 && st.p <= 4 ? st.p : 2;
+  var mode = 'menu', row = 0, ang = 0, vel = 0, spinning = false, cur = 0, round = 1, scores = [0, 0, 0, 0], msg = '', msgT = 0, after = 0, lastTick = 0, parts = [], t = 0, last = '', winner = -1, best = TV.store.get('spin_best', 0);
+
+  function W_() { return WHEELS[wi]; }
+  function conf(n) { for (var i = 0; i < n; i++) parts.push({ x: 330 + (Math.random() - 0.5) * 120, y: 290, vx: (Math.random() - 0.5) * 420, vy: -120 - Math.random() * 300, col: COLS[i % 8], r: 4 + Math.random() * 5, life: 1.6 + Math.random() }); }
+  function start() { mode = 'play'; cur = 0; round = 1; scores = [0, 0, 0, 0]; msg = ''; msgT = 0; spinning = false; vel = 0; winner = -1; TV.store.set('spin_cfg', { w: wi, p: np }); }
+  function spin() { if (spinning || msgT > 0) return; spinning = true; vel = 11 + Math.random() * 9; TV.beep(300, 0.1, 'square', 0.06, 500); }
+  function segAt() { var n = W_().segs.length, s = TAU / n, a = (-Math.PI / 2 - ang) % TAU; if (a < 0) a += TAU; return Math.floor(a / s) % n; }
+  function result() {
+    var w = W_(), sg = w.segs[segAt()], txt = sg[0], v = sg[1];
+    if (w.score) {
+      if (v === -1) { scores[cur] = scores[cur] * 2; msg = 'Double score!'; }
+      else if (v === 0) msg = 'Oops! No points';
+      else { scores[cur] += v; msg = txt === 'JACKPOT' ? 'JACKPOT! +200' : (v === 10 && wi === 1 ? txt + ' +10' : '+' + v + ' points!'); }
+    } else msg = txt;
+    last = txt; msgT = w.score ? 2.2 : 3;
+    if (v === 0 && w.score) { TV.beep(200, 0.3, 'sawtooth', 0.07, -100); } else { conf(v >= 100 || v === -1 ? 90 : 40); TV.beep(660, 0.12, 'triangle', 0.1); setTimeout(function () { TV.beep(880, 0.12, 'triangle', 0.1); }, 120); setTimeout(function () { TV.beep(1100, 0.2, 'triangle', 0.1); }, 240); }
+  }
+  function next() {
+    if (!W_().score) return;
+    cur++; if (cur >= np) { cur = 0; round++; }
+    if (round > ROUNDS) {
+      var b = 0, i; for (i = 1; i < np; i++) if (scores[i] > scores[b]) b = i;
+      winner = b; mode = 'end'; conf(150); if (np === 1 && scores[0] > best) { best = scores[0]; TV.store.set('spin_best', best); }
+      for (i = 0; i < 5; i++) (function (k) { setTimeout(function () { TV.beep(523 + k * 130, 0.2, 'triangle', 0.1); }, k * 150); })(i);
+    }
+  }
+
+  TV.on(function (type, key) {
+    if (type !== 'down') return;
+    if (mode === 'menu') {
+      if (key === 'back') { TV.exit(); return; }
+      if (key === 'up') row = (row + 2) % 3; else if (key === 'down') row = (row + 1) % 3;
+      else if (key === 'left' || key === 'right') {
+        var d = key === 'left' ? -1 : 1;
+        if (row === 0) wi = (wi + WHEELS.length + d) % WHEELS.length; else if (row === 1) np = Math.max(1, Math.min(4, np + d));
+        TV.beep(500, 0.05, 'triangle', 0.07);
+      } else if (key === 'ok') { if (row === 2) start(); else row++; }
+      return;
+    }
+    if (mode === 'end') { if (key === 'ok') start(); else if (key === 'back') mode = 'menu'; return; }
+    if (key === 'back') { mode = 'menu'; return; }
+    if (key === 'ok') spin();
+  });
+
+  function update(dt) {
+    var i, n, s, seg;
+    t += dt;
+    for (i = parts.length - 1; i >= 0; i--) { var p = parts[i]; p.life -= dt; p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 600 * dt; if (p.life <= 0) parts.splice(i, 1); }
+    if (mode !== 'play') { ang += dt * 0.3; return; }
+    if (spinning) {
+      ang += vel * dt; vel *= Math.exp(-0.62 * dt); vel -= 0.35 * dt;
+      n = W_().segs.length; seg = Math.floor(((ang % TAU) + TAU) / (TAU / n));
+      if (seg !== lastTick) { lastTick = seg; TV.beep(900 + (seg % 3) * 60, 0.025, 'square', 0.04); }
+      if (vel <= 0.05) { vel = 0; spinning = false; result(); }
+    } else if (msgT > 0) { msgT -= dt; if (msgT <= 0) { msg = ''; next(); } }
+  }
+
+  function wheel(cx, cy, R) {
+    var w = W_(), n = w.segs.length, s = TAU / n, i, k;
+    c.save(); c.translate(cx, cy);
+    c.fillStyle = 'rgba(0,0,0,0.25)'; c.beginPath(); c.arc(6, 10, R + 26, 0, TAU); c.fill();
+    c.fillStyle = '#ffd21f'; c.beginPath(); c.arc(0, 0, R + 24, 0, TAU); c.fill();
+    c.save(); c.rotate(ang);
+    for (i = 0; i < n; i++) {
+      c.fillStyle = COLS[(i + (n % 2 && i === n - 1 ? 1 : 0)) % 8]; if (w.segs[i][0] === 'JACKPOT') c.fillStyle = '#222233';
+      c.beginPath(); c.moveTo(0, 0); c.arc(0, 0, R, i * s, (i + 1) * s); c.closePath(); c.fill();
+      c.strokeStyle = 'rgba(255,255,255,0.8)'; c.lineWidth = 3; c.stroke();
+      c.save(); c.rotate(i * s + s / 2); var txt = w.segs[i][0], sz = txt.length > 6 ? 22 : txt.length > 3 ? 28 : 36;
+      TV.text(txt, R * 0.62, sz * 0.35, sz, w.segs[i][0] === 'JACKPOT' ? '#ffd21f' : '#fff', 'center'); c.restore();
+    }
+    c.restore();
+    for (k = 0; k < 20; k++) { var a = k * TAU / 20; c.fillStyle = (Math.floor(t * 4) + k) % 2 ? '#fff6a8' : '#ff9a3c'; c.beginPath(); c.arc(Math.cos(a) * (R + 12), Math.sin(a) * (R + 12), 5, 0, TAU); c.fill(); }
+    c.fillStyle = '#fff'; c.beginPath(); c.arc(0, 0, 36, 0, TAU); c.fill(); c.fillStyle = PCOL[cur]; if (mode !== 'play') c.fillStyle = '#ff5a8a'; c.beginPath(); c.arc(0, 0, 28, 0, TAU); c.fill();
+    TV.text(spinning ? '' : 'OK', 0, 8, 22, '#fff', 'center');
+    c.fillStyle = '#e53935'; c.strokeStyle = '#fff'; c.lineWidth = 4; c.beginPath(); c.moveTo(-20, -R - 38); c.lineTo(20, -R - 38); c.lineTo(0, -R + 8); c.closePath(); c.fill(); c.stroke();
+    c.restore();
+  }
+
+  function pnl(x, y, w, h) { c.fillStyle = 'rgba(20,10,60,0.6)'; c.fillRect(x, y, w, h); c.strokeStyle = '#ffd21f'; c.lineWidth = 3; c.strokeRect(x, y, w, h); }
+  function draw() {
+    var g = c.createLinearGradient(0, 0, 0, H), i;
+    g.addColorStop(0, '#2b1b6b'); g.addColorStop(1, '#6b2fa0'); c.fillStyle = g; c.fillRect(0, 0, W, H);
+    for (i = 0; i < 30; i++) { c.fillStyle = 'rgba(255,255,255,' + (0.3 + 0.3 * Math.sin(t * 2 + i)) + ')'; c.fillRect((i * 83) % W, (i * 47) % H, 3, 3); }
+    wheel(300, 300, 200);
+    if (mode === 'menu') {
+      pnl(570, 40, 360, 460); TV.text('Click to Spin', 750, 90, 40, '#ffd21f', 'center');
+      var rows = [['Wheel', W_().name], ['Players', String(np)], ['', 'START']];
+      for (i = 0; i < 3; i++) {
+        var y = 150 + i * 100, f = i === row;
+        c.fillStyle = f ? 'rgba(255,210,31,0.3)' : 'rgba(255,255,255,0.1)'; c.fillRect(590, y - 36, 320, 80);
+        if (i < 2) { TV.text(rows[i][0], 750, y - 8, 20, '#fff', 'center'); TV.text('◀  ' + rows[i][1] + '  ▶', 750, y + 30, 28, f ? '#ffd21f' : '#fff', 'center'); }
+        else TV.text('START', 750, y + 16, 38, f ? '#43c463' : '#fff', 'center');
+      }
+      TV.text('Up/Down + Left/Right, OK', 750, 470, 18, '#fff', 'center');
+      if (best) TV.text('Best 1-player: ' + best, 750, 490, 16, '#ffd21f', 'center');
+    } else {
+      pnl(570, 20, 370, 500);
+      if (W_().score) {
+        TV.text(W_().name + '  •  Round ' + Math.min(round, ROUNDS) + '/' + ROUNDS, 755, 56, 22, '#fff', 'center');
+        for (i = 0; i < np; i++) {
+          var yy = 80 + i * 62; c.fillStyle = i === cur && mode === 'play' ? 'rgba(255,255,255,0.35)' : 'rgba(255,255,255,0.12)'; c.fillRect(585, yy, 340, 54);
+          c.fillStyle = PCOL[i]; c.beginPath(); c.arc(615, yy + 27, 16, 0, TAU); c.fill();
+          TV.text(np === 1 ? 'You' : 'Player ' + (i + 1), 650, yy + 36, 26, '#fff', 'left'); TV.text(String(scores[i]), 910, yy + 36, 32, '#ffd21f', 'right');
+        }
+      } else TV.text('Yes or No wheel', 755, 56, 26, '#fff', 'center');
+      if (mode === 'play') {
+        if (msgT > 0) { TV.text(msg, 755, 400, msg.length > 14 ? 34 : 44, '#ffd21f', 'center'); TV.text(last, 755, 450, 22, '#fff', 'center'); }
+        else if (!spinning) TV.text((W_().score && np > 1 ? 'Player ' + (cur + 1) + ': ' : '') + 'Press OK to spin!', 755, 420, 28, '#fff', 'center');
+        else TV.text('Spinning...', 755, 420, 28, '#fff', 'center');
+      } else {
+        TV.text(np === 1 ? 'Your score: ' + scores[0] : 'Player ' + (winner + 1) + ' wins!', 755, 400, 36, '#ffd21f', 'center'); TV.text('OK: play again   Back: menu', 755, 450, 20, '#fff', 'center');
+      }
+    }
+    for (i = 0; i < parts.length; i++) { var p = parts[i]; c.globalAlpha = Math.min(1, p.life); c.fillStyle = p.col; c.fillRect(p.x, p.y, p.r, p.r); }
+    c.globalAlpha = 1;
+  }
+  TV.loop(update, draw);
+})();
+</script>
+
+</body></html>

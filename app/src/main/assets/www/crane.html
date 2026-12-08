@@ -1,0 +1,583 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Crane Loader 3D</title>
+<style>
+  html,body{margin:0;height:100%;background:#0b1030;overflow:hidden;font-family:Arial,Helvetica,sans-serif;touch-action:none;-webkit-user-select:none;user-select:none}
+  #wrap{position:relative;width:100%;height:100%;display:-webkit-flex;display:flex;-webkit-align-items:center;align-items:center;-webkit-justify-content:center;justify-content:center}
+  canvas{display:block;background:#0b1030}
+  #toast{position:absolute;left:0;right:0;bottom:3%;text-align:center;color:#cfd6ff;font-size:18px;text-shadow:0 1px 3px #000;pointer-events:none;opacity:0;-webkit-transition:opacity .4s;transition:opacity .4s}
+  #pad{position:absolute;left:0;right:0;bottom:0;display:none;padding:12px;box-sizing:border-box;pointer-events:none;-webkit-justify-content:space-between;justify-content:space-between;-webkit-align-items:flex-end;align-items:flex-end}
+  .touch #pad{display:-webkit-flex;display:flex}
+  .pb{pointer-events:auto;width:68px;height:68px;border-radius:50%;background:rgba(255,255,255,.2);border:2px solid rgba(255,255,255,.45);color:#fff;font-size:24px;line-height:64px;text-align:center;margin:4px;display:inline-block;-webkit-tap-highlight-color:transparent}
+  .pb.on{background:rgba(255,255,255,.5)}
+  #exit{position:absolute;right:8px;top:6px;color:#fff;background:rgba(0,0,0,.35);border-radius:6px;padding:6px 10px;font-size:15px;display:none}
+  .touch #exit{display:block}
+</style></head>
+<body><div id="wrap">
+  <canvas id="c" width="960" height="540"></canvas>
+  <div id="toast"></div>
+  <div id="exit">Menu</div>
+  <div id="pad"><div><span class="pb" data-k="left">&#9664;</span><span class="pb" data-k="right">&#9654;</span></div>
+  <div><span class="pb" data-k="up">&#9650;</span><span class="pb" data-k="down">&#9660;</span><span class="pb" data-k="ok">OK</span><span class="pb" id="vw" data-k="view" style="display:none">2D/3D</span></div></div>
+</div>
+<script>
+'use strict';
+/* ---------- TV: input, loop, audio, helpers ---------- */
+var TV = (function () {
+  var T = {}, cv = document.getElementById('c'), handlers = [], held = {}, actx = null, muted = false;
+  T.cv = cv; T.ctx = cv.getContext('2d'); T.W = cv.width; T.H = cv.height; T.held = held; T.hint = "Arrows: move crane. 1\/2 (hold): hook up\/down. OK: grab\/release. 3\/4: send truck\/train. View: camera. Start: pause.";
+
+  /* Turn any key (TV remote, keyboard, game pad app) into: left right up down ok back start */
+  function norm(e) {
+    var k = e.key, c = e.keyCode || e.which;
+    if (k === 'ArrowLeft' || c === 37 || c === 21 || k === 'a' || k === 'A') return 'left';
+    if (k === 'ArrowRight' || c === 39 || c === 22 || k === 'd' || k === 'D') return 'right';
+    if (k === 'ArrowUp' || c === 38 || c === 19 || k === 'w' || k === 'W') return 'up';
+    if (k === 'ArrowDown' || c === 40 || c === 20 || k === 's' || k === 'S') return 'down';
+    if (k === 'Enter' || c === 13 || c === 23 || k === ' ' || c === 32 || k === 'Select' || c === 96 || k === 'z' || k === 'Z') return 'ok';
+    if (k === 'Escape' || c === 27 || c === 8 || c === 4 || c === 461 || c === 10009 || c === 10182 || c === 97 || k === 'GoBack' || k === 'BrowserBack') return 'back';
+    if (k === '1' || c === 403 || k === 'q' || k === 'Q') return 'k1';
+    if (k === '2' || c === 405) return 'k2';
+    if (k === '3' || c === 404 || k === 'e' || k === 'E') return 'k3';
+    if (k === '4' || c === 406 || k === 'h' || k === 'H') return 'k4';
+    if (k === 'v' || k === 'V') return 'view';
+    if (k === 'p' || k === 'P' || c === 80 || c === 108 || c === 415 || c === 179) return 'start';
+    return '';
+  }
+  function fire(type, key, rep) {
+    if (type === 'down') { if (!rep) held[key] = true; } else held[key] = false;
+    for (var i = 0; i < handlers.length; i++) { try { handlers[i](type, key, !!rep); } catch (err) { if (window.console) console.error(err); } }
+  }
+  T.on = function (fn) { handlers.push(fn); };
+  T.fire = fire;
+  /* Absolute pen from the phone's Pen Pad: x,y in canvas pixels, down = pen touching, f = pressure 0..1 */
+  var penFns = []; T.penAware = false;
+  T.onPen = function (fn) { T.penAware = true; penFns.push(fn); };
+  T.firePen = function (nx, ny, isDown, f) {
+    var e = { x: Math.max(0, Math.min(1, nx)) * T.W, y: Math.max(0, Math.min(1, ny)) * T.H, down: !!isDown, f: f || 0 };
+    for (var i = 0; i < penFns.length; i++) { try { penFns[i](e); } catch (err) { if (window.console) console.error(err); } }
+  };
+  window.addEventListener('keydown', function (e) {
+    var k = norm(e); if (!k) return;
+    e.preventDefault(); fire('down', k, e.repeat);
+  }, false);
+  window.addEventListener('keyup', function (e) {
+    var k = norm(e); if (!k) return;
+    e.preventDefault(); fire('up', k, false);
+  }, false);
+
+  /* Touch pad for phones and tablets */
+  window.addEventListener('touchstart', function () { document.documentElement.className = 'touch'; T.fit(); }, false);
+  var btns = document.querySelectorAll('.pb');
+  for (var i = 0; i < btns.length; i++) (function (b) {
+    var k = b.getAttribute('data-k');
+    function on(e) { e.preventDefault(); b.className = 'pb on'; fire('down', k, false); }
+    function off(e) { e.preventDefault(); b.className = 'pb'; fire('up', k, false); }
+    b.addEventListener('touchstart', on, false); b.addEventListener('touchend', off, false); b.addEventListener('touchcancel', off, false);
+    b.addEventListener('mousedown', on, false); b.addEventListener('mouseup', off, false); b.addEventListener('mouseleave', off, false);
+  })(btns[i]);
+  document.getElementById('exit').addEventListener('click', function () { T.exit(); }, false);
+
+  T.exit = function () { window.location.href = 'index.html'; };
+
+  /* Scale the 960x540 canvas to fit the screen */
+  T.fit = function () {
+    var r = Math.min(window.innerWidth / T.W, window.innerHeight / T.H);
+    cv.style.width = Math.floor(T.W * r) + 'px'; cv.style.height = Math.floor(T.H * r) + 'px';
+  };
+  window.addEventListener('resize', T.fit, false); T.fit();
+
+
+  /* 2D / 3D view: ?v=2d or ?v=3d, remembered, default 3d. Press V (or the 2D/3D pad button) to switch. */
+  T.view = function () {
+    var m = /[?&]v=(2d|3d)/.exec(window.location.search);
+    if (m) return m[1];
+    return T.store.get('view', '3d') === '2d' ? '2d' : '3d';
+  };
+  T.dual = false;
+  T.pick = function (d2, d3) {
+    T.dual = true; var vw = document.getElementById('vw'); if (vw) vw.style.display = '';
+    return function () { if (T.view() === '2d') d2(); else d3(); };
+  };
+  T.on(function (type, key) {
+    if (type !== 'down' || key !== 'view' || !T.dual) return;
+    var n = T.view() === '2d' ? '3d' : '2d'; T.store.set('view', n);
+    if (window.history && history.replaceState) { try { history.replaceState(null, '', window.location.pathname); } catch (e) { /* ignore */ } }
+    T.toast('View: ' + n.toUpperCase(), 1500);
+  });
+
+  T.loop = function (update, draw) {
+    var last = 0;
+    function frame(now) {
+      if (!last) last = now;
+      var dt = Math.min(0.05, Math.max(0, (now - last) / 1000)); last = now;
+      update(dt); draw();
+      window.requestAnimationFrame(frame);
+    }
+    window.requestAnimationFrame(frame);
+  };
+
+  T.toast = function (msg, ms) {
+    var el = document.getElementById('toast'); el.textContent = msg; el.style.opacity = 1;
+    clearTimeout(T._tt); T._tt = setTimeout(function () { el.style.opacity = 0; }, ms || 4000);
+  };
+
+  T.store = {
+    get: function (k, d) { try { var v = window.localStorage.getItem('tvarcade_' + k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } },
+    set: function (k, v) { try { window.localStorage.setItem('tvarcade_' + k, JSON.stringify(v)); } catch (e) { /* ignore */ } }
+  };
+
+  T.ac = function () { try { if (!actx) actx = new (window.AudioContext || window.webkitAudioContext)(); return actx; } catch (e) { return null; } };
+  T.setMuted = function (m) { muted = !!m; };
+  T.isMuted = function () { return muted; };
+  T.beep = function (freq, dur, type, vol, slide) {
+    if (muted) return;
+    try {
+      if (!actx) actx = new (window.AudioContext || window.webkitAudioContext)();
+      var t = actx.currentTime, o = actx.createOscillator(), g = actx.createGain();
+      o.type = type || 'square'; o.frequency.setValueAtTime(freq, t);
+      if (slide) o.frequency.linearRampToValueAtTime(slide, t + dur);
+      g.gain.setValueAtTime(vol || 0.1, t); g.gain.linearRampToValueAtTime(0, t + dur);
+      o.connect(g); g.connect(actx.destination); o.start(t); o.stop(t + dur);
+    } catch (e) { /* no audio */ }
+  };
+
+  /* Text with a dark outline so it reads on any background */
+  T.text = function (s, x, y, size, color, align) {
+    var c = T.ctx; c.font = 'bold ' + size + 'px Arial, Helvetica, sans-serif'; c.textAlign = align || 'center'; c.textBaseline = 'middle';
+    c.lineWidth = Math.max(3, size / 6); c.strokeStyle = 'rgba(8,12,40,.85)'; c.lineJoin = 'round'; c.strokeText(s, x, y);
+    c.fillStyle = color || '#fff'; c.fillText(s, x, y);
+  };
+  T.panel = function (title, lines, accent) {
+    var c = T.ctx; c.fillStyle = 'rgba(8,12,40,.72)'; c.fillRect(0, 0, T.W, T.H);
+    T.text(title, T.W / 2, T.H * 0.30, 64, accent || '#ffd21f');
+    for (var i = 0; i < lines.length; i++) T.text(lines[i], T.W / 2, T.H * 0.46 + i * 38, 26, '#dfe5ff');
+  };
+  T.rnd = function (a, b) { return a + Math.random() * (b - a); };
+  T.clamp = function (v, a, b) { return Math.max(a, Math.min(b, v)); };
+
+  window.setTimeout(function () { T.toast(T.hint, 6000); }, 600);
+  return T;
+})();
+</script>
+<script>
+var TV3D = (function () {
+  var T = {}, ctx = TV.ctx, W = TV.W, H = TV.H, faces = [], cam = null, light = [-0.35, 0.8, 0.45], amb = 0.5, fogCol = [150, 180, 220], fogS = 80, fogE = 400;
+  var colCache = {};
+  function parse(c) {
+    if (typeof c !== 'string') return c;
+    if (colCache[c]) return colCache[c];
+    var v = [parseInt(c.substr(1, 2), 16), parseInt(c.substr(3, 2), 16), parseInt(c.substr(5, 2), 16)];
+    colCache[c] = v; return v;
+  }
+  T.parse = parse;
+  (function () { var m = Math.sqrt(light[0] * light[0] + light[1] * light[1] + light[2] * light[2]); light = [light[0] / m, light[1] / m, light[2] / m]; })();
+  function norm3(v) { var m = Math.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]) || 1; return [v[0] / m, v[1] / m, v[2] / m]; }
+  function cross(a, b) { return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]; }
+
+  /* ---- unit shapes: arrays of faces; each face = array of [x,y,z], wound so the outside is counter-clockwise ---- */
+  function fixWinding(shape) {
+    for (var i = 0; i < shape.length; i++) {
+      var f = shape[i], a = f[0], b = f[1], c = f[2];
+      var n = cross([b[0] - a[0], b[1] - a[1], b[2] - a[2]], [c[0] - a[0], c[1] - a[1], c[2] - a[2]]);
+      var cx = 0, cy = 0, cz = 0, k;
+      for (k = 0; k < f.length; k++) { cx += f[k][0]; cy += f[k][1]; cz += f[k][2]; }
+      cx /= f.length; cy = cy / f.length - 0.05; cz /= f.length;     // shapes are centred on the origin
+      if (n[0] * cx + n[1] * cy + n[2] * cz < 0) f.reverse();
+    }
+    return shape;
+  }
+  var h = 0.5;
+  var CUBE = fixWinding([
+    [[-h, -h, h], [h, -h, h], [h, h, h], [-h, h, h]], [[h, -h, -h], [-h, -h, -h], [-h, h, -h], [h, h, -h]],
+    [[h, -h, h], [h, -h, -h], [h, h, -h], [h, h, h]], [[-h, -h, -h], [-h, -h, h], [-h, h, h], [-h, h, -h]],
+    [[-h, h, h], [h, h, h], [h, h, -h], [-h, h, -h]], [[-h, -h, -h], [h, -h, -h], [h, -h, h], [-h, -h, h]]]);
+  var PYR = fixWinding([
+    [[-h, -h, -h], [h, -h, -h], [0, h, 0]], [[h, -h, -h], [h, -h, h], [0, h, 0]], [[h, -h, h], [-h, -h, h], [0, h, 0]], [[-h, -h, h], [-h, -h, -h], [0, h, 0]],
+    [[-h, -h, -h], [h, -h, -h], [h, -h, h], [-h, -h, h]]]);
+  function prism(axis, sides) {
+    var out = [], ring = [], i;
+    for (i = 0; i < sides; i++) { var a = Math.PI * 2 * i / sides; ring.push([Math.cos(a) * h, Math.sin(a) * h]); }
+    function pt(p, along) { return axis === 0 ? [along, p[0], p[1]] : axis === 1 ? [p[0], along, p[1]] : [p[0], p[1], along]; }
+    for (i = 0; i < sides; i++) { var p0 = ring[i], p1 = ring[(i + 1) % sides]; out.push([pt(p0, -h), pt(p1, -h), pt(p1, h), pt(p0, h)]); }
+    var c0 = [], c1 = []; for (i = 0; i < sides; i++) { c0.push(pt(ring[i], -h)); c1.push(pt(ring[i], h)); }
+    out.push(c0, c1); return fixWinding(out);
+  }
+  T.CUBE = CUBE; T.PYR = PYR; T.PX = prism(0, 8); T.PY = prism(1, 8); T.PZ = prism(2, 8);
+
+  /* ---- camera ---- */
+  T.camera = function (pos, target, fovDeg) {
+    var f = norm3([target[0] - pos[0], target[1] - pos[1], target[2] - pos[2]]);
+    var r = norm3(cross(f, [0, 1, 0])), u = cross(r, f);
+    cam = { p: pos, f: f, r: r, u: u, focal: (H / 2) / Math.tan(fovDeg * Math.PI / 360) };
+  };
+  T.target = function (g) { ctx = g || TV.ctx; };      // draw into another canvas context (null = the screen)
+  T.fog = function (col, s, e) { fogCol = parse(col); fogS = s; fogE = e; };
+  T.light = function (ambient) { amb = ambient; };
+  T.view = function (p) {       // world -> [x, y, depth] in camera space (before projection)
+    var vx = p[0] - cam.p[0], vy = p[1] - cam.p[1], vz = p[2] - cam.p[2];
+    return [vx * cam.r[0] + vy * cam.r[1] + vz * cam.r[2], vx * cam.u[0] + vy * cam.u[1] + vz * cam.u[2], vx * cam.f[0] + vy * cam.f[1] + vz * cam.f[2]];
+  };
+  /* world point -> screen [x, y, depth], or null when behind the camera */
+  T.project = function (p) {
+    var v = T.view(p); if (v[2] < 0.5) return null;
+    var k = cam.focal / v[2]; return [W / 2 + v[0] * k, H / 2 - v[1] * k, v[2]];
+  };
+  T.scale = function (z) { return cam.focal / z; };
+
+  function clipNear(pts) {           // Sutherland-Hodgman against z = near in view space
+    var out = [], n = pts.length, i, near = 0.6;
+    for (i = 0; i < n; i++) {
+      var a = pts[i], b = pts[(i + 1) % n], ina = a[2] >= near, inb = b[2] >= near;
+      if (ina) out.push(a);
+      if (ina !== inb) { var t = (near - a[2]) / (b[2] - a[2]); out.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, near]); }
+    }
+    return out;
+  }
+  function paint(g, pts, css) {      // pts in view space
+    var q = clipNear(pts); if (q.length < 3) return;
+    g.beginPath();
+    for (var i = 0; i < q.length; i++) {
+      var k = cam.focal / q[i][2], x = W / 2 + q[i][0] * k, y = H / 2 - q[i][1] * k;
+      if (i) g.lineTo(x, y); else g.moveTo(x, y);
+    }
+    g.closePath(); g.fillStyle = css; g.fill(); g.lineWidth = 0.7; g.strokeStyle = css; g.stroke();
+  }
+  function fogMix(col, d) {
+    var f = (d - fogS) / (fogE - fogS); f = f < 0 ? 0 : f > 1 ? 1 : f;
+    return 'rgb(' + Math.round(col[0] + (fogCol[0] - col[0]) * f) + ',' + Math.round(col[1] + (fogCol[1] - col[1]) * f) + ',' + Math.round(col[2] + (fogCol[2] - col[2]) * f) + ')';
+  }
+
+  /* ---- drawing a shape: queue its visible faces, flush() sorts and paints them ---- */
+  T.shape = function (shape, x, y, z, sx, sy, sz, color, emit, yaw, roll) {
+    var col = parse(color), cs = 1, sn = 0, i, k;
+    if (yaw) { cs = Math.cos(yaw); sn = Math.sin(yaw); }
+    for (i = 0; i < shape.length; i++) {
+      var f = shape[i], vs = [], vw = [];
+      for (k = 0; k < f.length; k++) {
+        var px = f[k][0] * sx, py = f[k][1] * sy, pz = f[k][2] * sz;
+        if (roll) { var rc = Math.cos(roll), rs = Math.sin(roll), qx = px * rc - py * rs; py = px * rs + py * rc; px = qx; }
+        var wx = x + px * cs + pz * sn, wz = z - px * sn + pz * cs, wy = y + py;
+        vw.push([wx, wy, wz]);
+      }
+      var a = vw[0], b = vw[1], c = vw[2];
+      var n = norm3(cross([b[0] - a[0], b[1] - a[1], b[2] - a[2]], [c[0] - a[0], c[1] - a[1], c[2] - a[2]]));
+      var ccx = 0, ccy = 0, ccz = 0; for (k = 0; k < vw.length; k++) { ccx += vw[k][0]; ccy += vw[k][1]; ccz += vw[k][2]; }
+      ccx /= vw.length; ccy /= vw.length; ccz /= vw.length;
+      if (n[0] * (cam.p[0] - ccx) + n[1] * (cam.p[1] - ccy) + n[2] * (cam.p[2] - ccz) <= 0) continue;     // back face
+      var d = T.view([ccx, ccy, ccz]);
+      if (d[2] < 0.6 && d[2] > -200) { /* partly behind: still try, clipping handles it */ }
+      for (k = 0; k < vw.length; k++) vs.push(T.view(vw[k]));
+      var allBehind = true; for (k = 0; k < vs.length; k++) if (vs[k][2] >= 0.6) allBehind = false;
+      if (allBehind) continue;
+      var l = amb + (1 - amb) * Math.max(0, n[0] * light[0] + n[1] * light[1] + n[2] * light[2]);
+      if (emit) l = l + (1 - l) * emit;
+      faces.push({ d: d[2], v: vs, c: [col[0] * l, col[1] * l, col[2] * l] });
+    }
+  };
+  T.box = function (x, y, z, sx, sy, sz, color, emit, yaw, roll) { T.shape(CUBE, x, y, z, sx, sy, sz, color, emit, yaw, roll); };
+  T.pyramid = function (x, y, z, sx, sy, sz, color, emit, yaw, roll) { T.shape(PYR, x, y, z, sx, sy, sz, color, emit, yaw, roll); };
+  T.prismY = function (x, y, z, sx, sy, sz, color, emit, yaw, roll) { T.shape(T.PY, x, y, z, sx, sy, sz, color, emit, yaw, roll); };
+  T.prismX = function (x, y, z, sx, sy, sz, color, emit, yaw, roll) { T.shape(T.PX, x, y, z, sx, sy, sz, color, emit, yaw, roll); };
+  T.prismZ = function (x, y, z, sx, sy, sz, color, emit, yaw, roll) { T.shape(T.PZ, x, y, z, sx, sy, sz, color, emit, yaw, roll); };
+
+  T.flush = function () {
+    faces.sort(function (a, b) { return b.d - a.d; });
+    for (var i = 0; i < faces.length; i++) { var f = faces[i]; paint(ctx, f.v, fogMix(f.c, f.d)); }
+    faces.length = 0;
+  };
+  /* A flat quad on the ground (or any plane) painted immediately, before the sorted shapes. corners in world space. */
+  T.quad = function (a, b, c, d, color, g) {
+    var col = parse(color); var vs = [T.view(a), T.view(b), T.view(c), T.view(d)];
+    var cz = (vs[0][2] + vs[1][2] + vs[2][2] + vs[3][2]) / 4;
+    paint(g || ctx, vs, typeof color === 'string' && color.charAt(0) !== '#' ? color : fogMix([col[0], col[1], col[2]], cz));
+  };
+  T.shadow = function (x, z, sx, sz, y) {
+    var yy = y || 0.02, vs = [T.view([x - sx / 2 + 0.3, yy, z - sz / 2 + 0.25]), T.view([x + sx / 2 + 0.3, yy, z - sz / 2 + 0.25]), T.view([x + sx / 2 + 0.3, yy, z + sz / 2 + 0.25]), T.view([x - sx / 2 + 0.3, yy, z + sz / 2 + 0.25])];
+    paint(ctx, vs, 'rgba(5,8,25,.35)');
+  };
+  T.sky = function (top, bottom, horizonY) {
+    var g = ctx.createLinearGradient(0, 0, 0, horizonY || H * 0.6); g.addColorStop(0, top); g.addColorStop(1, bottom);
+    ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  };
+  /* Draw static scenery once into an offscreen canvas and reuse it every frame (the camera must not move). */
+  var layer = null, layerKey = '';
+  T.cached = function (key, fn) {
+    if (!layer || layerKey !== key) {
+      layer = document.createElement('canvas'); layer.width = W; layer.height = H; layerKey = key;
+      var g = layer.getContext('2d'); fn(g);
+    }
+    ctx.drawImage(layer, 0, 0);
+  };
+  T.uncache = function () { layer = null; layerKey = ''; };
+  T.quadTo = function (g, a, b, c, d, color) { T.quad(a, b, c, d, color, g); };
+  T.ground = function (cx, cz, hw, hd, color) { T.quad([cx - hw, 0, cz + hd], [cx + hw, 0, cz + hd], [cx + hw, 0, cz - hd], [cx - hw, 0, cz - hd], color); };
+  T.cam = function () { return cam; };
+  return T;
+})();
+</script>
+<script>
+(function () {
+  var c = TV.ctx, W = TV.W, H = TV.H, G = TV3D;
+  var LEVELS = [
+    { name: 'Easy: Morning Yard', desc: 'No sway, 2 colours, lots of time', time: 180, sway: 0, colors: ['red', 'blue'], truck_limit: 90, train_limit: 150, crates: 8, break_vy: 12.5 },
+    { name: 'Medium: Busy Noon', desc: 'Crate sways a little, 3 colours', time: 150, sway: 0.5, colors: ['red', 'blue', 'green'], truck_limit: 70, train_limit: 120, crates: 8, break_vy: 11.0 },
+    { name: 'Hard: Night Shift', desc: 'More sway, 4 colours, weak crates', time: 120, sway: 1.0, colors: ['red', 'blue', 'green', 'yellow'], truck_limit: 55, train_limit: 100, crates: 9, break_vy: 9.5 }
+  ];
+  var CS = 1.5, GRAV = 26, REACH_X = 12.5, REACH_Z = 11, HY_MAX = 8.0, TROLLEY_Y = 8.9, CLEAR_X = 80;
+  var PAL = { red: '#d9453b', blue: '#2f6fd1', green: '#2fa05a', yellow: '#e6b422' };
+  var VIEWS = [[0, 21.8, 30.7], [0, 38, 20], [24, 15, 24], [-24, 15, 24]];
+  var unlocked = TV.store.get('crane_unlock', 0); if (typeof unlocked !== 'number' || unlocked < 0 || unlocked > 2) unlocked = 0;
+  var state = 'title', sel = 0, t = 0, CFG, lvi = 0, timeLeft, score, loaded, vdone, broken, now, spawnT, crates, vehicles, parts, lanes, hook, msgs = [], viewI = 0, camP = [0, 21.8, 30.7], best = 0, isBest = false;
+  function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
+  function pick(a) { return a[(Math.random() * a.length) | 0]; }
+  function sfx(f, d, ty, v, sl) { TV.beep(f, d, ty || 'square', v || 0.04, sl); }
+  function toast(s, kind) { msgs.push({ s: s, k: kind || '', l: 2 }); while (msgs.length > 3) msgs.shift(); }
+  function vname(v) { return v.kind === 'truck' ? 'Truck' : 'Train'; }
+  function mix(a, b, f) { function p(h, i) { return parseInt(h.substr(1 + i * 2, 2), 16); } var o = '#', i, v; for (i = 0; i < 3; i++) { v = Math.round(p(a, i) + (p(b, i) - p(a, i)) * f).toString(16); o += v.length < 2 ? '0' + v : v; } return o; }
+  function tint(col) { return mix('#8a8f98', PAL[col], 0.62); }
+
+  function start(n) {
+    lvi = n; CFG = LEVELS[n]; timeLeft = CFG.time; score = 0; loaded = 0; vdone = 0; broken = 0; now = 0; spawnT = 0; crates = []; vehicles = []; parts = []; msgs = [];
+    lanes = { truck: { next: 1.5 }, train: { next: 7 } }; hook = { x: 0, z: 2, y: 7, vx: 0, vz: 0, sx: 0, sz: 0, svx: 0, svz: 0, held: null };
+    best = TV.store.get('crane_best_' + n, 0) || 0; isBest = false;
+    for (var i = 0; i < CFG.crates; i++) spawnCrate(false);
+    state = 'play'; sfx(600, 0.1);
+  }
+  function spawnVehicle(kind) {
+    var beds, i;
+    function col() { return pick(CFG.colors); }
+    if (kind === 'truck') { beds = [{ lx: 0, hx: 3.3, hz: 1.2, top: 1.25, slots: [] }]; var xs = [-2.2, 0, 2.2]; for (i = 0; i < 3; i++) beds[0].slots.push({ lx: xs[i], color: col(), crate: null }); }
+    else { beds = []; var bl = [-6.8, 0, 6.8]; for (i = 0; i < 3; i++) beds.push({ lx: bl[i], hx: 2.8, hz: 1.3, top: 1.35, slots: [{ lx: -1.4, color: col(), crate: null }, { lx: 1.4, color: col(), crate: null }] }); }
+    vehicles.push({ kind: kind, x: -75, z: kind === 'truck' ? 9 : -9, targetX: 0, state: 'arriving', beds: beds, speed: 0, limit: kind === 'truck' ? CFG.truck_limit : CFG.train_limit, t: 0 });
+    sfx(180, 0.4, 'sawtooth', 0.03);
+  }
+  function slotsOf(v) { var r = [], i; for (i = 0; i < v.beds.length; i++) r = r.concat(v.beds[i].slots); return r; }
+  function supportTop(x, z, ex, half) {
+    var best = { h: 0, kind: 'ground', obj: null, v: null }, i, j, v, b, k;
+    for (i = 0; i < vehicles.length; i++) { v = vehicles[i]; for (j = 0; j < v.beds.length; j++) { b = v.beds[j]; if (Math.abs(x - (v.x + b.lx)) < b.hx && Math.abs(z - v.z) < b.hz && b.top > best.h) best = { h: b.top, kind: 'bed', obj: b, v: v }; } }
+    for (i = 0; i < crates.length; i++) { k = crates[i]; if (k === ex || k.state !== 'rest') continue; if (Math.abs(k.x - x) < half && Math.abs(k.z - z) < half) { var tp = k.y + CS / 2; if (tp > best.h) best = { h: tp, kind: 'crate', obj: k, v: null }; } }
+    return best;
+  }
+  function isTop(cr) { for (var i = 0; i < crates.length; i++) { var k = crates[i]; if (k !== cr && k.state === 'rest' && k.y > cr.y && Math.abs(k.x - cr.x) < 0.8 && Math.abs(k.z - cr.z) < 0.8) return false; } return true; }
+  function newCrate(x, z, fresh) { var cr = { x: x, z: z, y: fresh ? 14 : CS / 2, vy: 0, state: fresh ? 'fall' : 'rest', color: pick(CFG.colors), fresh: fresh, parent: null, lx: 0, slot: null, points: 0 }; crates.push(cr); return cr; }
+  function spawnCrate(fresh) {
+    var cells = [], i, j, zs = [-3.3, 0, 3.3], k, ok;
+    for (i = 0; i < 9; i++) for (j = 0; j < 3; j++) cells.push([-8.8 + i * 2.2, zs[j]]);
+    cells.sort(function () { return Math.random() - 0.5; });
+    for (i = 0; i < cells.length; i++) { ok = true; for (k = 0; k < crates.length; k++) if (!crates[k].parent && Math.sqrt(Math.pow(crates[k].x - cells[i][0], 2) + Math.pow(crates[k].z - cells[i][1], 2)) < 1.9) { ok = false; break; } if (ok) { newCrate(cells[i][0], cells[i][1], fresh); return true; } }
+    return false;
+  }
+  function burst(x, y, z, col) { for (var i = 0; i < 14; i++) parts.push({ x: x, y: y, z: z, vx: (Math.random() - 0.5) * 7, vy: Math.random() * 6 + 1, vz: (Math.random() - 0.5) * 7, life: 0.9, col: col }); }
+  function breakCrate(cr) { crates.splice(crates.indexOf(cr), 1); score -= 75; broken++; burst(cr.x, cr.y, cr.z, PAL[cr.color]); sfx(90, 0.3, 'sawtooth', 0.06); toast('Crate broke!  -75', 'bad'); }
+  function magnet() { return [hook.x + hook.sx, hook.z + hook.sz]; }
+  function actGrab() {
+    if (state !== 'play') return;
+    var m = magnet(), mx = m[0], mz = m[1], i, cr;
+    if (hook.held) { cr = hook.held; cr.state = 'fall'; cr.vy = 0; cr.fresh = false; hook.held = null; sfx(300, 0.1); return; }
+    var mb = hook.y - 0.2, bestC = null, bd = 9, gap, d;
+    for (i = 0; i < crates.length; i++) {
+      cr = crates[i]; if (cr.state !== 'rest' || (cr.parent && cr.parent.state !== 'waiting')) continue;
+      gap = mb - (cr.y + CS / 2); d = Math.sqrt(Math.pow(cr.x - mx, 2) + Math.pow(cr.z - mz, 2));
+      if (d < 0.95 && gap < 0.45 && gap > -0.2 && isTop(cr) && d < bd) { bd = d; bestC = cr; }
+    }
+    if (!bestC) { toast('Lower the hook right above a crate', 'warn'); sfx(150, 0.12); return; }
+    if (bestC.slot) { bestC.slot.crate = null; score -= bestC.points; loaded--; bestC.points = 0; bestC.slot = null; }
+    bestC.parent = null; bestC.state = 'held'; hook.held = bestC; sfx(540, 0.09);
+  }
+  function dispatch(kind) { if (state !== 'play') return; for (var i = 0; i < vehicles.length; i++) { var v = vehicles[i]; if (v.kind === kind && v.state === 'waiting') { v.state = 'departing'; v.speed = 0; toast(vname(v) + ' leaving'); return; } } }
+  function trySlot(cr, sup) {
+    var v = sup.v; if (v.state !== 'waiting') return;
+    for (var i = 0; i < sup.obj.slots.length; i++) {
+      var s = sup.obj.slots[i], sx = v.x + sup.obj.lx + s.lx;
+      if (!s.crate && Math.abs(cr.x - sx) < 0.95 && Math.abs(cr.z - v.z) < 0.95) {
+        s.crate = cr; cr.slot = s; cr.x = sx; cr.z = v.z; cr.lx = cr.x - v.x;
+        var match = s.color === cr.color; cr.points = 100 + (match ? 50 : 0); score += cr.points; loaded++;
+        toast(match ? 'Right colour!  +150' : 'Loaded  +100', 'good'); sfx(match ? 880 : 660, 0.12, 'triangle', 0.06); return;
+      }
+    }
+  }
+  function gameOver() {
+    state = 'over'; isBest = score > best; if (isBest) { best = score; TV.store.set('crane_best_' + lvi, best); }
+    if (lvi >= unlocked && lvi < 2) { unlocked = lvi + 1; TV.store.set('crane_unlock', unlocked); }
+    sfx(400, 0.5, 'sawtooth', 0.05);
+  }
+  TV.on(function (type, key) {
+    if (type !== 'down') return;
+    if (state === 'title') {
+      if (key === 'left') sel = (sel + 2) % 3; else if (key === 'right') sel = (sel + 1) % 3;
+      else if (key === 'ok' || key === 'start') { if (sel <= unlocked) start(sel); else sfx(150, 0.15); } else if (key === 'back') TV.exit();
+      return;
+    }
+    if (key === 'back') { state = 'title'; sel = lvi; return; }
+    if (state === 'over') { if (key === 'ok' || key === 'start') start(lvi); else if (key === 'right' && lvi < unlocked && lvi < 2) { sel = lvi + 1; start(lvi + 1); } return; }
+    if (state === 'paused') { if (key === 'start' || key === 'ok') state = 'play'; return; }
+    if (key === 'start') { state = 'paused'; return; }
+    if (key === 'ok') actGrab(); else if (key === 'k3') dispatch('truck'); else if (key === 'k4') dispatch('train'); else if (key === 'view') viewI = (viewI + 1) % VIEWS.length;
+  });
+  function update(dt) {
+    t += dt; if (dt > 0.05) dt = 0.05;
+    var tp = VIEWS[viewI], i; for (i = 0; i < 3; i++) camP[i] += (tp[i] - camP[i]) * Math.min(1, dt * 4);
+    for (i = msgs.length - 1; i >= 0; i--) { msgs[i].l -= dt; if (msgs[i].l <= 0) msgs.splice(i, 1); }
+    if (state !== 'play') return;
+    now += dt; timeLeft -= dt; if (timeLeft <= 0) { timeLeft = 0; gameOver(); return; }
+    var Hd = TV.held, ix = (Hd.right ? 1 : 0) - (Hd.left ? 1 : 0), iz = (Hd.down ? 1 : 0) - (Hd.up ? 1 : 0), iy = (Hd.k1 ? 1 : 0) - (Hd.k2 ? 1 : 0);
+    var pvx = hook.vx, pvz = hook.vz, k = Math.min(1, dt * 5);
+    hook.vx += (ix * 7.5 - hook.vx) * k; hook.vz += (iz * 7 - hook.vz) * k;
+    hook.x = clamp(hook.x + hook.vx * dt, -REACH_X, REACH_X); hook.z = clamp(hook.z + hook.vz * dt, -REACH_Z, REACH_Z);
+    var S = CFG.sway;
+    if (S > 0) {
+      var ax = (hook.vx - pvx) / dt, az = (hook.vz - pvz) / dt;
+      hook.svx += (-ax * 0.16 * S - 9 * hook.sx - 2 * hook.svx) * dt; hook.svz += (-az * 0.16 * S - 9 * hook.sz - 2 * hook.svz) * dt;
+      hook.sx = clamp(hook.sx + hook.svx * dt, -0.8, 0.8); hook.sz = clamp(hook.sz + hook.svz * dt, -0.8, 0.8);
+    }
+    hook.y = Math.min(HY_MAX, hook.y + iy * 4.2 * dt);
+    var m = magnet(), mx = m[0], mz = m[1];
+    var sup = hook.held ? supportTop(mx, mz, hook.held, 1.15) : supportTop(mx, mz, null, 1.1);
+    var hyMin = sup.h + (hook.held ? CS : 0) + 0.2;
+    if (hook.y < hyMin) hook.y = Math.min(hyMin, hook.y + Math.max(0.2, (hyMin - hook.y) * dt * 22));
+    var kinds = ['truck', 'train'], kk, j, v, anyV;
+    for (kk = 0; kk < 2; kk++) { anyV = false; for (j = 0; j < vehicles.length; j++) if (vehicles[j].kind === kinds[kk]) anyV = true; if (!anyV && now >= lanes[kinds[kk]].next) spawnVehicle(kinds[kk]); }
+    for (i = vehicles.length - 1; i >= 0; i--) {
+      v = vehicles[i];
+      if (v.state === 'arriving') {
+        var dd = v.targetX - v.x; v.x += Math.min(14, Math.max(1.5, dd * 1.1)) * dt;
+        if (v.x >= v.targetX - 0.02) { v.x = v.targetX; v.state = 'waiting'; v.t = v.limit; toast(vname(v) + ' ready, load it!'); sfx(440, 0.15, 'triangle'); }
+      } else if (v.state === 'waiting') {
+        v.t -= dt; var all = slotsOf(v), full = true; for (j = 0; j < all.length; j++) if (!all[j].crate) full = false;
+        if (full) { var b = Math.round((v.kind === 'truck' ? 150 : 300) + v.t * 2); score += b; vdone++; v.state = 'full'; v.t = 1.3; toast(vname(v) + ' full!  Bonus +' + b, 'good'); sfx(1000, 0.35, 'triangle', 0.07); }
+        else if (v.t <= 0) { v.state = 'departing'; v.speed = 0; toast(vname(v) + ' left unfinished', 'warn'); }
+      } else if (v.state === 'full') { v.t -= dt; if (v.t <= 0) { v.state = 'departing'; v.speed = 0; } }
+      else {
+        v.speed = Math.min(16, v.speed + 9 * dt); v.x += v.speed * dt;
+        if (v.x > CLEAR_X) { for (j = crates.length - 1; j >= 0; j--) if (crates[j].parent === v) crates.splice(j, 1); vehicles.splice(i, 1); lanes[v.kind].next = now + 3; }
+      }
+    }
+    for (i = crates.length - 1; i >= 0; i--) {
+      var cr = crates[i];
+      if (cr.state === 'held') { cr.x = mx; cr.z = mz; cr.y = hook.y - 0.2 - CS / 2; }
+      else if (cr.state === 'rest') { if (cr.parent) cr.x = cr.parent.x + cr.lx; }
+      else {
+        cr.vy -= GRAV * dt; cr.y += cr.vy * dt;
+        var s = supportTop(cr.x, cr.z, cr, 1.1);
+        if (cr.y - CS / 2 <= s.h) {
+          var impact = -cr.vy; cr.y = s.h + CS / 2; cr.vy = 0;
+          if (!cr.fresh && impact > CFG.break_vy) { breakCrate(cr); continue; }
+          cr.fresh = false; cr.state = 'rest'; sfx(120, 0.07, 'square', 0.05);
+          if (s.kind === 'bed') { cr.parent = s.v; cr.lx = cr.x - s.v.x; trySlot(cr, s); }
+          else if (s.kind === 'crate') { cr.parent = s.obj.parent; if (cr.parent) cr.lx = cr.x - cr.parent.x; }
+          else cr.parent = null;
+        }
+      }
+    }
+    spawnT -= dt;
+    if (spawnT <= 0) { spawnT = 1.2; var fc = 0; for (i = 0; i < crates.length; i++) if (!crates[i].parent) fc++; if (fc < CFG.crates) spawnCrate(true); }
+    for (i = parts.length - 1; i >= 0; i--) { var p = parts[i]; p.vy -= 20 * dt; p.x += p.vx * dt; p.y = Math.max(0.1, p.y + p.vy * dt); p.z += p.vz * dt; p.life -= dt; if (p.life <= 0) parts.splice(i, 1); }
+  }
+  /* ---------- drawing ---------- */
+  var SCENERY = [
+    [-20, 3.5, -25, 14, 7, 8, '#7a8b99'], [2, 2.5, -26, 11, 5, 6, '#a38b6d'], [21, 3, -25, 13, 6, 8, '#6b7f6b'],
+    [-34, 2, -20, 6, 4, 6, '#8e6f5a'], [34, 2.5, -19, 6, 5, 6, '#5d6d82'],
+    [-27, 1.5, -15, 3, 3, 3, '#b45309'], [-24, 1.5, -15, 3, 3, 3, '#1d4ed8'], [-25.5, 4.5, -15, 3, 3, 3, '#15803d'],
+    [27, 1.5, -15, 3, 3, 3, '#b91c1c'], [30, 1.5, -15, 3, 3, 3, '#0e7490'],
+    [-16, 3, 14, 0.3, 6, 0.3, '#444'], [16, 3, 14, 0.3, 6, 0.3, '#444'], [-16, 6.2, 14, 1.2, 0.4, 0.5, '#fde68a'], [16, 6.2, 14, 1.2, 0.4, 0.5, '#fde68a'],
+    [-24, 1, 15, 0.5, 2, 0.5, '#6b4423'], [-24, 3, 15, 2.6, 2.6, 2.6, '#2f7d32'], [25, 1, 16, 0.5, 2, 0.5, '#6b4423'], [25, 3, 16, 2.6, 2.6, 2.6, '#2f7d32']
+  ];
+  function flat(x0, z0, x1, z1, col, y) { G.quad([x0, y, z1], [x1, y, z1], [x1, y, z0], [x0, y, z0], col); }
+  function wheel(x, y, z, r, len) { G.prismZ(x, y, z, r * 2, r * 2, len, '#1a1a1a'); }
+  function slab(x, y, z, sx, sz, col, top) { G.box(x, y, z, sx, 0.3, sz, col); G.box(x, y + 0.17, z, sx - 0.1, 0.05, sz - 0.1, top); }
+  function drawVehicle(v) {
+    var X = v.x, Z = v.z, i, j, b, bx, s;
+    if (v.kind === 'truck') {
+      G.box(X - 0.2, 0.85, Z, 7.4, 0.3, 1.7, '#3b3b3b'); b = v.beds[0];
+      for (i = 0; i < b.slots.length; i++) { s = b.slots[i]; slab(X + b.lx + s.lx, b.top - 0.15, Z, 2.2, 2.4, '#8a8f98', tint(s.color)); }
+      G.box(X + 4.7, 1.75, Z, 2.0, 2.2, 2.3, '#2d8a6e'); G.box(X + 5.72, 2.2, Z, 0.06, 0.9, 1.9, '#1d3557'); G.box(X + 4.7, 0.95, Z, 2.0, 0.3, 2.0, '#222');
+      var tl = [-2.4, -0.9, 4.6]; for (i = 0; i < 3; i++) for (j = -1; j <= 1; j += 2) wheel(X + tl[i], 0.55, Z + j * 1.25, 0.55, 0.45);
+    } else {
+      for (i = 0; i < v.beds.length; i++) {
+        b = v.beds[i]; bx = X + b.lx; G.box(bx, 0.95, Z, 5.6, 0.25, 1.6, '#2f2f2f');
+        for (j = 0; j < b.slots.length; j++) { s = b.slots[j]; slab(bx + s.lx, b.top - 0.15, Z, 2.8, 2.6, '#8a7f6a', tint(s.color)); }
+        wheel(bx - 1.9, 0.5, Z - 1, 0.5, 0.3); wheel(bx - 1.9, 0.5, Z + 1, 0.5, 0.3); wheel(bx + 1.9, 0.5, Z - 1, 0.5, 0.3); wheel(bx + 1.9, 0.5, Z + 1, 0.5, 0.3);
+        if (i < 2) G.box(bx + 3.4, 0.9, Z, 1.2, 0.2, 0.3, '#222');
+      }
+      G.box(X + 10.5, 0.9, Z, 2.0, 0.2, 0.3, '#222'); G.box(X + 15, 0.9, Z, 7.4, 0.3, 2.2, '#222'); G.box(X + 15, 2.1, Z, 7, 2.4, 2.8, '#c2410c');
+      G.box(X + 12.8, 3.6, Z, 2.6, 1.2, 2.6, '#9a3412'); G.box(X + 14.12, 3.7, Z, 0.06, 0.7, 2.2, '#1d3557');
+      var tw = [12.5, 15, 17.5]; for (i = 0; i < 3; i++) { wheel(X + tw[i], 0.6, Z - 1.3, 0.6, 0.35); wheel(X + tw[i], 0.6, Z + 1.3, 0.6, 0.35); }
+    }
+  }
+  function drawCrate(cr) {
+    var col = PAL[cr.color]; G.box(cr.x, cr.y, cr.z, CS, CS, CS, col); G.box(cr.x, cr.y + CS / 2 - 0.02, cr.z, CS - 0.1, 0.05, CS - 0.1, mix(col, '#ffffff', 0.3)); G.box(cr.x, cr.y, cr.z, CS + 0.05, 0.16, CS + 0.05, mix(col, '#000000', 0.45));
+  }
+  function drawCrane() {
+    var hz = hook.z, m = magnet(), mx = m[0], mz = m[1], i, sx;
+    for (i = 0; i < 2; i++) { sx = i ? 14 : -14; G.box(sx, 4.6, hz, 0.7, 9.2, 0.7, '#d9a21b'); G.box(sx, 0.3, hz, 1.2, 0.6, 2.8, '#555'); }
+    G.box(0, 9.5, hz, 29.4, 0.9, 1.0, '#e0a81c'); G.box(-14, 8.2, hz + 1.5, 1.6, 1.4, 1.6, '#2b6cb0');
+    G.box(hook.x, TROLLEY_Y + 0.05, hz, 1.6, 0.5, 1.4, '#444');
+    G.box(mx, hook.y, mz, 1.2, 0.4, 1.2, '#e8590c'); G.box(mx, hook.y + 0.35, mz, 0.25, 0.3, 0.25, '#333');
+    G.box(mx, (TROLLEY_Y + hook.y + 0.5) / 2, mz, 0.07, TROLLEY_Y - hook.y - 0.3, 0.07, '#1f2937');
+  }
+  function draw() {
+    var i, x, v, cr, p;
+    if (state === 'title') {
+      c.fillStyle = '#5aa0e6'; c.fillRect(0, 0, W, H); c.fillStyle = '#86a06b'; c.fillRect(0, 400, W, 140);
+      TV.text('CRANE LOADER 3D', W / 2, 80, 70, '#ffffff', 'center'); TV.text('Load crates onto the truck and the train', W / 2, 130, 22, '#fff4c2', 'center');
+      for (i = 0; i < 3; i++) { x = 190 + i * 290; var on = i === sel, lk = i > unlocked; c.fillStyle = on ? '#ffd21f' : 'rgba(255,255,255,0.75)'; c.fillRect(x - 120, 185, 240, 150); TV.text(lk ? '🔒' : String(i + 1), x, 232, 40, on ? '#222' : '#1e3a5f', 'center'); TV.text(LEVELS[i].name.split(': ')[0], x, 268, 22, '#222', 'center'); TV.text(LEVELS[i].time + 's  ' + LEVELS[i].colors.length + ' colours', x, 296, 16, '#333', 'center'); TV.text('best ' + (TV.store.get('crane_best_' + i, 0) || 0), x, 320, 14, '#555', 'center'); }
+      TV.text('Left / Right: choose level    OK: start', W / 2, 380, 22, '#ffffff', 'center');
+      TV.text('Arrows move crane   1/2 hook up/down   OK grab/release   3/4 send truck/train', W / 2, 440, 16, '#ffffff', 'center');
+      return;
+    }
+    G.sky('#5aa0e6', '#cfe6f7', H * 0.5);
+    G.camera([camP[0], camP[1], camP[2]], [0, 2.5, 0], 50); G.fog('#cfe6f7', 60, 160); G.light(0.6);
+    G.ground(0, 0, 90, 60, '#86a06b');
+    flat(-11, -5.6, 11, 5.6, '#b9bcc0', 0.01); flat(-11, -5.6, 11, -5.4, '#f2c94c', 0.02); flat(-11, 5.4, 11, 5.6, '#f2c94c', 0.02);
+    flat(-90, 6.8, 90, 11.2, '#4a4d52', 0.01); for (x = -60; x < 60; x += 5) flat(x, 8.92, x + 2.5, 9.08, '#e5e7eb', 0.02);
+    flat(-90, -10.8, 90, -7.2, '#8b8378', 0.01); for (x = -60; x < 60; x += 3) flat(x, -10.3, x + 0.4, -7.7, '#6b4f33', 0.02);
+    flat(-90, -9.8, 90, -9.62, '#c7c7c7', 0.03); flat(-90, -8.38, 90, -8.2, '#c7c7c7', 0.03);
+    flat(-14.25, -14, -13.75, 14, '#6b7280', 0.03); flat(13.75, -14, 14.25, 14, '#6b7280', 0.03);
+    for (i = 0; i < vehicles.length; i++) { v = vehicles[i]; if (v.kind === 'truck') G.shadow(v.x + 1, v.z + 0.6, 10, 3, 0.04); else G.shadow(v.x + 4.5, v.z + 0.6, 29, 3.4, 0.04); }
+    for (i = 0; i < crates.length; i++) { cr = crates[i]; if (cr.parent || cr.state === 'held' || cr.y > CS) continue; G.shadow(cr.x + 0.3, cr.z + 0.3, 1.6, 1.6, 0.05); }
+    var m = magnet(); G.shadow(m[0], m[1], 1.4, 1.4, 0.06);
+    for (i = 0; i < SCENERY.length; i++) { p = SCENERY[i]; G.box(p[0], p[1], p[2], p[3], p[4], p[5], p[6]); }
+    for (i = 0; i < vehicles.length; i++) drawVehicle(vehicles[i]);
+    for (i = 0; i < crates.length; i++) drawCrate(crates[i]);
+    for (i = 0; i < parts.length; i++) { p = parts[i]; G.box(p.x, p.y, p.z, 0.22, 0.22, 0.22, p.col, 0.3); }
+    drawCrane();
+    G.flush();
+    // landing guide
+    var sup = hook.held ? supportTop(m[0], m[1], hook.held, 1.15) : supportTop(m[0], m[1], null, 1.1), baseY = hook.held ? hook.y - 0.2 - CS : hook.y - 0.2;
+    var ok = !hook.held || (baseY - sup.h) < CFG.break_vy * CFG.break_vy / (2 * GRAV), h2 = (hook.held ? CS : 1.2) / 2, pt = [], q, ex;
+    var cs = [[-h2, -h2], [h2, -h2], [h2, h2], [-h2, h2]], good = true;
+    for (i = 0; i < 4; i++) { q = G.project([m[0] + cs[i][0], sup.h + 0.05, m[1] + cs[i][1]]); if (!q) { good = false; break; } pt.push(q); }
+    c.strokeStyle = ok ? 'rgba(255,255,255,0.9)' : 'rgba(239,68,68,0.95)'; c.lineWidth = 2.5;
+    if (good) { c.setLineDash ? c.setLineDash([6, 4]) : 0; c.beginPath(); c.moveTo(pt[0][0], pt[0][1]); for (i = 1; i < 4; i++) c.lineTo(pt[i][0], pt[i][1]); c.closePath(); c.stroke(); c.setLineDash ? c.setLineDash([]) : 0; }
+    // HUD
+    c.fillStyle = 'rgba(17,24,39,0.7)'; c.fillRect(10, 10, 300, 40);
+    TV.text(Math.ceil(timeLeft) + 's', 60, 31, 24, timeLeft < 20 ? '#fca5a5' : '#fff', 'center'); TV.text('Score ' + score, 160, 31, 20, '#ffd21f', 'center'); TV.text('Loaded ' + loaded, 262, 31, 18, '#fff', 'center');
+    var kinds = ['truck', 'train'], yy = 10, kk, j, all, n, sv;
+    for (kk = 0; kk < 2; kk++) {
+      v = null; for (j = 0; j < vehicles.length; j++) if (vehicles[j].kind === kinds[kk]) v = vehicles[j];
+      c.fillStyle = 'rgba(255,255,255,0.9)'; c.fillRect(W - 250, yy, 240, 58);
+      var nm = kinds[kk] === 'truck' ? 'TRUCK (3)' : 'TRAIN (4)';
+      if (!v) { TV.text(nm + ': next one coming...', W - 130, yy + 29, 15, '#222', 'center'); yy += 66; continue; }
+      all = slotsOf(v); n = 0; for (j = 0; j < all.length; j++) if (all[j].crate) n++;
+      TV.text(nm + '  ' + n + '/' + all.length + (v.state === 'waiting' ? '  ' + Math.ceil(v.t) + 's' : (v.state === 'arriving' ? '  arriving' : '  leaving')), W - 130, yy + 14, 15, '#222', 'center');
+      for (j = 0; j < all.length; j++) { c.fillStyle = PAL[all[j].color]; c.globalAlpha = all[j].crate ? 1 : 0.5; c.fillRect(W - 240 + j * 20, yy + 26, 16, 16); c.globalAlpha = 1; if (all[j].crate) { c.strokeStyle = '#16a34a'; c.lineWidth = 2; c.strokeRect(W - 241 + j * 20, yy + 25, 18, 18); } }
+      if (v.state === 'waiting') { c.fillStyle = '#e5e7eb'; c.fillRect(W - 240, yy + 48, 220, 5); c.fillStyle = v.t < 12 ? '#dc2626' : '#2563eb'; c.fillRect(W - 240, yy + 48, 220 * clamp(v.t / v.limit, 0, 1), 5); }
+      yy += 66;
+    }
+    for (i = 0; i < msgs.length; i++) TV.text(msgs[i].s, W / 2 - 60, 150 + i * 34, 24, msgs[i].k === 'bad' ? '#ff8a8a' : (msgs[i].k === 'good' ? '#8affb0' : (msgs[i].k === 'warn' ? '#ffd27a' : '#ffffff')), 'center');
+    TV.text('Hook ' + (hook.held ? 'LOADED - OK to release' : 'free - lower over a crate, OK to grab'), W / 2 - 60, H - 40, 15, '#ffffff', 'center');
+    if (state === 'paused') { c.fillStyle = 'rgba(0,0,0,0.6)'; c.fillRect(0, 0, W, H); TV.text('PAUSED', W / 2, 190, 64, '#fff', 'center'); TV.text('Start / OK: resume    Back: menu', W / 2, 280, 26, '#fff', 'center'); }
+    if (state === 'over') {
+      c.fillStyle = 'rgba(0,0,0,0.65)'; c.fillRect(0, 0, W, H); TV.text("TIME'S UP!", W / 2, 110, 64, '#ffd21f', 'center');
+      TV.text('Score ' + score + '     Loaded ' + loaded + '     Full vehicles ' + vdone + '     Broken ' + broken, W / 2, 200, 24, '#fff', 'center');
+      TV.text(isBest ? 'New best score!' : 'Best ' + best, W / 2, 250, 28, isBest ? '#8affb0' : '#ddd', 'center');
+      TV.text('OK: play again     ' + (lvi < unlocked && lvi < 2 ? 'Right: next level     ' : '') + 'Back: menu', W / 2, 340, 24, '#fff', 'center');
+    }
+  }
+  TV.loop(update, draw);
+})();
+</script>
+
+</body></html>

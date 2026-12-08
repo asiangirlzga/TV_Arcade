@@ -1,0 +1,341 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Archery</title>
+<style>
+  html,body{margin:0;height:100%;background:#0b1030;overflow:hidden;font-family:Arial,Helvetica,sans-serif;touch-action:none;-webkit-user-select:none;user-select:none}
+  #wrap{position:relative;width:100%;height:100%;display:-webkit-flex;display:flex;-webkit-align-items:center;align-items:center;-webkit-justify-content:center;justify-content:center}
+  canvas{display:block;background:#0b1030}
+  #toast{position:absolute;left:0;right:0;bottom:3%;text-align:center;color:#cfd6ff;font-size:18px;text-shadow:0 1px 3px #000;pointer-events:none;opacity:0;-webkit-transition:opacity .4s;transition:opacity .4s}
+  #pad{position:absolute;left:0;right:0;bottom:0;display:none;padding:12px;box-sizing:border-box;pointer-events:none;-webkit-justify-content:space-between;justify-content:space-between;-webkit-align-items:flex-end;align-items:flex-end}
+  .touch #pad{display:-webkit-flex;display:flex}
+  .pb{pointer-events:auto;width:68px;height:68px;border-radius:50%;background:rgba(255,255,255,.2);border:2px solid rgba(255,255,255,.45);color:#fff;font-size:24px;line-height:64px;text-align:center;margin:4px;display:inline-block;-webkit-tap-highlight-color:transparent}
+  .pb.on{background:rgba(255,255,255,.5)}
+  #exit{position:absolute;right:8px;top:6px;color:#fff;background:rgba(0,0,0,.35);border-radius:6px;padding:6px 10px;font-size:15px;display:none}
+  .touch #exit{display:block}
+</style></head>
+<body><div id="wrap">
+  <canvas id="c" width="960" height="540"></canvas>
+  <div id="toast"></div>
+  <div id="exit">Menu</div>
+  <div id="pad"><div><span class="pb" data-k="left">&#9664;</span><span class="pb" data-k="right">&#9654;</span></div>
+  <div><span class="pb" data-k="up">&#9650;</span><span class="pb" data-k="down">&#9660;</span><span class="pb" data-k="ok">OK</span><span class="pb" id="vw" data-k="view" style="display:none">2D/3D</span></div></div>
+</div>
+<script>
+'use strict';
+/* ---------- TV: input, loop, audio, helpers ---------- */
+var TV = (function () {
+  var T = {}, cv = document.getElementById('c'), handlers = [], held = {}, actx = null, muted = false;
+  T.cv = cv; T.ctx = cv.getContext('2d'); T.W = cv.width; T.H = cv.height; T.held = held; T.hint = "Arrows: aim. OK: draw the bow, OK again: release. 1: hold breath. Back: cancel \/ menu.";
+
+  /* Turn any key (TV remote, keyboard, game pad app) into: left right up down ok back start */
+  function norm(e) {
+    var k = e.key, c = e.keyCode || e.which;
+    if (k === 'ArrowLeft' || c === 37 || c === 21 || k === 'a' || k === 'A') return 'left';
+    if (k === 'ArrowRight' || c === 39 || c === 22 || k === 'd' || k === 'D') return 'right';
+    if (k === 'ArrowUp' || c === 38 || c === 19 || k === 'w' || k === 'W') return 'up';
+    if (k === 'ArrowDown' || c === 40 || c === 20 || k === 's' || k === 'S') return 'down';
+    if (k === 'Enter' || c === 13 || c === 23 || k === ' ' || c === 32 || k === 'Select' || c === 96 || k === 'z' || k === 'Z') return 'ok';
+    if (k === 'Escape' || c === 27 || c === 8 || c === 4 || c === 461 || c === 10009 || c === 10182 || c === 97 || k === 'GoBack' || k === 'BrowserBack') return 'back';
+    if (k === '1' || c === 403 || k === 'q' || k === 'Q') return 'k1';
+    if (k === '2' || c === 405) return 'k2';
+    if (k === '3' || c === 404 || k === 'e' || k === 'E') return 'k3';
+    if (k === '4' || c === 406 || k === 'h' || k === 'H') return 'k4';
+    if (k === 'v' || k === 'V') return 'view';
+    if (k === 'p' || k === 'P' || c === 80 || c === 108 || c === 415 || c === 179) return 'start';
+    return '';
+  }
+  function fire(type, key, rep) {
+    if (type === 'down') { if (!rep) held[key] = true; } else held[key] = false;
+    for (var i = 0; i < handlers.length; i++) { try { handlers[i](type, key, !!rep); } catch (err) { if (window.console) console.error(err); } }
+  }
+  T.on = function (fn) { handlers.push(fn); };
+  T.fire = fire;
+  /* Absolute pen from the phone's Pen Pad: x,y in canvas pixels, down = pen touching, f = pressure 0..1 */
+  var penFns = []; T.penAware = false;
+  T.onPen = function (fn) { T.penAware = true; penFns.push(fn); };
+  T.firePen = function (nx, ny, isDown, f) {
+    var e = { x: Math.max(0, Math.min(1, nx)) * T.W, y: Math.max(0, Math.min(1, ny)) * T.H, down: !!isDown, f: f || 0 };
+    for (var i = 0; i < penFns.length; i++) { try { penFns[i](e); } catch (err) { if (window.console) console.error(err); } }
+  };
+  window.addEventListener('keydown', function (e) {
+    var k = norm(e); if (!k) return;
+    e.preventDefault(); fire('down', k, e.repeat);
+  }, false);
+  window.addEventListener('keyup', function (e) {
+    var k = norm(e); if (!k) return;
+    e.preventDefault(); fire('up', k, false);
+  }, false);
+
+  /* Touch pad for phones and tablets */
+  window.addEventListener('touchstart', function () { document.documentElement.className = 'touch'; T.fit(); }, false);
+  var btns = document.querySelectorAll('.pb');
+  for (var i = 0; i < btns.length; i++) (function (b) {
+    var k = b.getAttribute('data-k');
+    function on(e) { e.preventDefault(); b.className = 'pb on'; fire('down', k, false); }
+    function off(e) { e.preventDefault(); b.className = 'pb'; fire('up', k, false); }
+    b.addEventListener('touchstart', on, false); b.addEventListener('touchend', off, false); b.addEventListener('touchcancel', off, false);
+    b.addEventListener('mousedown', on, false); b.addEventListener('mouseup', off, false); b.addEventListener('mouseleave', off, false);
+  })(btns[i]);
+  document.getElementById('exit').addEventListener('click', function () { T.exit(); }, false);
+
+  T.exit = function () { window.location.href = 'index.html'; };
+
+  /* Scale the 960x540 canvas to fit the screen */
+  T.fit = function () {
+    var r = Math.min(window.innerWidth / T.W, window.innerHeight / T.H);
+    cv.style.width = Math.floor(T.W * r) + 'px'; cv.style.height = Math.floor(T.H * r) + 'px';
+  };
+  window.addEventListener('resize', T.fit, false); T.fit();
+
+
+  /* 2D / 3D view: ?v=2d or ?v=3d, remembered, default 3d. Press V (or the 2D/3D pad button) to switch. */
+  T.view = function () {
+    var m = /[?&]v=(2d|3d)/.exec(window.location.search);
+    if (m) return m[1];
+    return T.store.get('view', '3d') === '2d' ? '2d' : '3d';
+  };
+  T.dual = false;
+  T.pick = function (d2, d3) {
+    T.dual = true; var vw = document.getElementById('vw'); if (vw) vw.style.display = '';
+    return function () { if (T.view() === '2d') d2(); else d3(); };
+  };
+  T.on(function (type, key) {
+    if (type !== 'down' || key !== 'view' || !T.dual) return;
+    var n = T.view() === '2d' ? '3d' : '2d'; T.store.set('view', n);
+    if (window.history && history.replaceState) { try { history.replaceState(null, '', window.location.pathname); } catch (e) { /* ignore */ } }
+    T.toast('View: ' + n.toUpperCase(), 1500);
+  });
+
+  T.loop = function (update, draw) {
+    var last = 0;
+    function frame(now) {
+      if (!last) last = now;
+      var dt = Math.min(0.05, Math.max(0, (now - last) / 1000)); last = now;
+      update(dt); draw();
+      window.requestAnimationFrame(frame);
+    }
+    window.requestAnimationFrame(frame);
+  };
+
+  T.toast = function (msg, ms) {
+    var el = document.getElementById('toast'); el.textContent = msg; el.style.opacity = 1;
+    clearTimeout(T._tt); T._tt = setTimeout(function () { el.style.opacity = 0; }, ms || 4000);
+  };
+
+  T.store = {
+    get: function (k, d) { try { var v = window.localStorage.getItem('tvarcade_' + k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } },
+    set: function (k, v) { try { window.localStorage.setItem('tvarcade_' + k, JSON.stringify(v)); } catch (e) { /* ignore */ } }
+  };
+
+  T.ac = function () { try { if (!actx) actx = new (window.AudioContext || window.webkitAudioContext)(); return actx; } catch (e) { return null; } };
+  T.setMuted = function (m) { muted = !!m; };
+  T.isMuted = function () { return muted; };
+  T.beep = function (freq, dur, type, vol, slide) {
+    if (muted) return;
+    try {
+      if (!actx) actx = new (window.AudioContext || window.webkitAudioContext)();
+      var t = actx.currentTime, o = actx.createOscillator(), g = actx.createGain();
+      o.type = type || 'square'; o.frequency.setValueAtTime(freq, t);
+      if (slide) o.frequency.linearRampToValueAtTime(slide, t + dur);
+      g.gain.setValueAtTime(vol || 0.1, t); g.gain.linearRampToValueAtTime(0, t + dur);
+      o.connect(g); g.connect(actx.destination); o.start(t); o.stop(t + dur);
+    } catch (e) { /* no audio */ }
+  };
+
+  /* Text with a dark outline so it reads on any background */
+  T.text = function (s, x, y, size, color, align) {
+    var c = T.ctx; c.font = 'bold ' + size + 'px Arial, Helvetica, sans-serif'; c.textAlign = align || 'center'; c.textBaseline = 'middle';
+    c.lineWidth = Math.max(3, size / 6); c.strokeStyle = 'rgba(8,12,40,.85)'; c.lineJoin = 'round'; c.strokeText(s, x, y);
+    c.fillStyle = color || '#fff'; c.fillText(s, x, y);
+  };
+  T.panel = function (title, lines, accent) {
+    var c = T.ctx; c.fillStyle = 'rgba(8,12,40,.72)'; c.fillRect(0, 0, T.W, T.H);
+    T.text(title, T.W / 2, T.H * 0.30, 64, accent || '#ffd21f');
+    for (var i = 0; i < lines.length; i++) T.text(lines[i], T.W / 2, T.H * 0.46 + i * 38, 26, '#dfe5ff');
+  };
+  T.rnd = function (a, b) { return a + Math.random() * (b - a); };
+  T.clamp = function (v, a, b) { return Math.max(a, Math.min(b, v)); };
+
+  window.setTimeout(function () { T.toast(T.hint, 6000); }, 600);
+  return T;
+})();
+</script>
+<script>
+(function () {
+  var c = TV.ctx, W = TV.W, H = TV.H, TAU = Math.PI * 2;
+  var ROUNDS = [{ d: 20, r: 170, mv: 0 }, { d: 30, r: 125, mv: 0 }, { d: 40, r: 95, mv: 1 }], PER = 5;
+  var LV = [{ n: 'Easy', wind: 1.5, sway: 24 }, { n: 'Medium', wind: 3, sway: 34 }, { n: 'Hard', wind: 5, sway: 44 }];
+  var RC = ['#ffd21f', '#ffd21f', '#e53935', '#e53935', '#2d7be0', '#2d7be0', '#222222', '#222222', '#f4f4f4', '#f4f4f4'];
+  var cfg = TV.store.get('arch_cfg', { l: 1 }); if (!cfg || typeof cfg.l !== 'number' || cfg.l < 0 || cfg.l > 2) cfg = { l: 1 };
+  var mode = 'menu', phase = 'aim', rd = 0, shot = 0, score = [0, 0, 0], arrows = [], ax = W / 2, ay = 250, tdraw = 0, wind = 0, windT = 0, breath = 1, holding = false, fly = null, res = null, resT = 0, t = 0, best = TV.store.get('arch_best_' + cfg.l, 0), newBest = false, tgx = 480, tgy = 235, still = 0, msg = '', parts = [];
+
+  function R() { return ROUNDS[rd]; }
+  function total() { return score[0] + score[1] + score[2]; }
+  function newWind() { var m = LV[cfg.l].wind; wind = (Math.random() * 2 - 1) * m; }
+  function start() { mode = 'play'; rd = 0; shot = 0; score = [0, 0, 0]; arrows = []; phase = 'aim'; ax = W / 2; ay = 250; newWind(); newBest = false; res = null; fly = null; holding = false; breath = 1; TV.store.set('arch_cfg', cfg); best = TV.store.get('arch_best_' + cfg.l, 0); }
+  function sway() {
+    var A = LV[cfg.l].sway, f = 1;
+    if (phase === 'draw') { if (tdraw > 2.5) f += (tdraw - 2.5) * 0.7; if (TV.held.k1 && breath > 0) f *= 0.22; else if (still > 0.5) f *= 0.7; } else f = 0.35;
+    A *= f; return [(Math.sin(t * 1.3) * 0.7 + Math.sin(t * 2.9 + 1) * 0.5 + Math.sin(t * 5.1) * 0.15) * A, (Math.cos(t * 1.1) * 0.7 + Math.sin(t * 2.3 + 2) * 0.5 + Math.cos(t * 4.4) * 0.15) * A];
+  }
+  function power() { return Math.min(1, tdraw / 1.1); }
+  function tgtX(time) { return R().mv ? 480 + Math.sin(time * 0.8) * 150 : 480; }
+  function release() {
+    var sw = sway(), p = power(), d = R().d, lx = ax + sw[0] + wind * d * 0.4, ly = ay + sw[1] + (1 - p) * d * 5;
+    fly = { x: lx, y: ly, u: 0 }; phase = 'fly'; holding = false; TV.beep(260, 0.12, 'square', 0.08, 400); setTimeout(function () { TV.beep(160, 0.15, 'sawtooth', 0.05, -60); }, 80);
+  }
+  function land() {
+    var tx = tgtX(t), dx = fly.x - tx, dy = fly.y - tgy, dd = Math.sqrt(dx * dx + dy * dy), pts = 0, r = R().r, k;
+    if (dd <= r) pts = Math.max(1, 10 - Math.floor(dd / (r / 10)));
+    arrows.push({ x: dx, y: dy, p: pts, rd: rd }); score[rd] += pts; res = pts; resT = 1.4; shot++; phase = 'result';
+    msg = pts === 10 ? 'BULLSEYE!' : pts >= 8 ? 'Great shot! ' + pts : pts ? pts + ' points' : 'Missed!';
+    TV.beep(pts ? 200 : 120, 0.1, 'square', 0.1); if (pts >= 9) for (k = 0; k < 4; k++) (function (i) { setTimeout(function () { TV.beep(660 + i * 220, 0.1, 'triangle', 0.1); }, i * 90); })(k);
+    for (k = 0; k < (pts >= 9 ? 24 : 8); k++) parts.push({ x: fly.x, y: fly.y, vx: (Math.random() - 0.5) * 260, vy: (Math.random() - 0.5) * 260, life: 0.7, col: k % 2 ? '#ffd21f' : '#fff' });
+  }
+  function nextArrow() {
+    if (shot >= PER) {
+      rd++; shot = 0; arrows = [];
+      if (rd >= ROUNDS.length) {
+        mode = 'end'; var tt = total(); newBest = tt > best; if (newBest) { best = tt; TV.store.set('arch_best_' + cfg.l, best); }
+        for (var i = 0; i < 5; i++) (function (k) { setTimeout(function () { TV.beep(523 + k * 130, 0.2, 'triangle', 0.1); }, k * 140); })(i);
+        return;
+      }
+      msg = 'Round ' + (rd + 1) + ': ' + R().d + ' m'; resT = 1.6; phase = 'round';
+    } else phase = 'aim';
+    breath = 1; newWind();
+  }
+  function rank(s) { return s >= 120 ? 'Master Archer!' : s >= 95 ? 'Sharp Shooter' : s >= 70 ? 'Good Archer' : s >= 45 ? 'Getting there' : 'Keep practising'; }
+
+  TV.on(function (type, key) {
+    if (type !== 'down') return;
+    if (mode === 'menu') {
+      if (key === 'back') { TV.exit(); return; }
+      if (key === 'left' || key === 'right') { cfg.l = (cfg.l + 3 + (key === 'left' ? -1 : 1)) % 3; best = TV.store.get('arch_best_' + cfg.l, 0); TV.beep(500, 0.05, 'triangle', 0.07); }
+      else if (key === 'ok') start();
+      return;
+    }
+    if (mode === 'end') { if (key === 'ok') start(); else if (key === 'back') mode = 'menu'; return; }
+    if (key === 'back') { if (phase === 'draw') { phase = 'aim'; holding = false; } else mode = 'menu'; return; }
+    if (key === 'ok') {
+      if (phase === 'aim') { phase = 'draw'; tdraw = 0; still = 0; TV.beep(300, 0.15, 'triangle', 0.06, 200); }
+      else if (phase === 'draw') release();
+    }
+  });
+  (function () {     /* "hold breath" button for touch screens */
+    var pad = document.getElementById('pad'); if (!pad) return;
+    var row = document.createElement('div'), b = document.createElement('span');
+    function dn(e) { e.preventDefault(); TV.fire('down', 'k1', false); } function up(e) { e.preventDefault(); TV.fire('up', 'k1', false); }
+    b.className = 'pb'; b.style.fontSize = '12px'; b.appendChild(document.createTextNode('Hold breath'));
+    b.addEventListener('touchstart', dn, false); b.addEventListener('touchend', up, false); b.addEventListener('mousedown', dn, false); b.addEventListener('mouseup', up, false);
+    row.appendChild(b); pad.appendChild(row);
+  })();
+
+  function update(dt) {
+    var h = TV.held, mv = false, i, sp = 130;
+    t += dt;
+    for (i = parts.length - 1; i >= 0; i--) { var p = parts[i]; p.life -= dt; p.x += p.vx * dt; p.y += p.vy * dt; if (p.life <= 0) parts.splice(i, 1); }
+    if (mode !== 'play') return;
+    windT += dt; if (windT > 1.2) { windT = 0; wind += (Math.random() - 0.5) * 0.5; var m = LV[cfg.l].wind; wind = Math.max(-m, Math.min(m, wind)); }
+    if (phase === 'aim' || phase === 'draw') {
+      if (h.left) { ax -= sp * dt; mv = true; } if (h.right) { ax += sp * dt; mv = true; } if (h.up) { ay -= sp * dt; mv = true; } if (h.down) { ay += sp * dt; mv = true; }
+      ax = Math.max(80, Math.min(W - 80, ax)); ay = Math.max(60, Math.min(H - 120, ay)); still = mv ? 0 : still + dt;
+    }
+    if (phase === 'draw') {
+      tdraw += dt; if (h.k1 && breath > 0) breath = Math.max(0, breath - dt / 3.2); else if (!h.k1) breath = Math.min(1, breath + dt * 0.15);
+      if (tdraw > 7) release();
+    } else if (phase === 'fly') {
+      fly.u += dt / 0.45; if (fly.u >= 1) land();
+    } else if (phase === 'result') { resT -= dt; if (resT <= 0) nextArrow(); }
+    else if (phase === 'round') { resT -= dt; if (resT <= 0) phase = 'aim'; }
+  }
+
+  /* ------------------------------------------------------------ drawing */
+  function scene() {
+    var g = c.createLinearGradient(0, 0, 0, 330), i, x;
+    g.addColorStop(0, '#5fb4f0'); g.addColorStop(1, '#d8f0ff'); c.fillStyle = g; c.fillRect(0, 0, W, 360);
+    c.fillStyle = 'rgba(255,255,255,0.9)'; for (i = 0; i < 4; i++) { var cx = (i * 300 + t * (6 + i * 2)) % 1200 - 120; c.beginPath(); c.arc(cx, 70 + i * 22, 26, 0, TAU); c.arc(cx + 34, 62 + i * 22, 32, 0, TAU); c.arc(cx + 70, 72 + i * 22, 24, 0, TAU); c.fill(); }
+    c.fillStyle = '#8fb7a6'; c.beginPath(); c.moveTo(0, 330); for (x = 0; x <= W; x += 30) c.lineTo(x, 270 + Math.sin(x / 130) * 28 + Math.sin(x / 47) * 10); c.lineTo(W, 330); c.fill();
+    c.fillStyle = '#4f9a58'; c.beginPath(); c.moveTo(0, 360); for (x = 0; x <= W; x += 20) c.lineTo(x, 318 + Math.sin(x / 70 + 1) * 8); c.lineTo(W, 360); c.fill();
+    for (i = 0; i < 26; i++) { x = i * 40 + (i % 3) * 8; c.fillStyle = '#2f6b3b'; c.beginPath(); c.moveTo(x, 322); c.lineTo(x + 14, 322); c.lineTo(x + 7, 290 - (i % 4) * 6); c.closePath(); c.fill(); }
+    g = c.createLinearGradient(0, 340, 0, H); g.addColorStop(0, '#7ccf5a'); g.addColorStop(1, '#3f8f3a'); c.fillStyle = g; c.fillRect(0, 340, W, H - 340);
+    c.strokeStyle = 'rgba(255,255,255,0.18)'; c.lineWidth = 2; for (i = -6; i <= 6; i++) { c.beginPath(); c.moveTo(480 + i * 18, 345); c.lineTo(480 + i * 150, H); c.stroke(); }
+  }
+  function target(tx) {
+    var r = R().r, i, y0 = tgy;
+    c.strokeStyle = '#6b4a22'; c.lineWidth = Math.max(6, r / 14); c.beginPath(); c.moveTo(tx - r * 0.55, y0 + r * 0.8); c.lineTo(tx - r * 0.85, 372); c.moveTo(tx + r * 0.55, y0 + r * 0.8); c.lineTo(tx + r * 0.85, 372); c.stroke();
+    c.fillStyle = 'rgba(0,0,0,0.2)'; c.beginPath(); c.ellipse(tx, 374, r * 0.95, r * 0.07, 0, 0, TAU); c.fill();
+    c.fillStyle = '#c9a15b'; c.beginPath(); c.arc(tx, y0, r * 1.08, 0, TAU); c.fill();
+    for (i = 0; i < 10; i++) { c.fillStyle = RC[i]; c.beginPath(); c.arc(tx, y0, r * (10 - i) / 10, 0, TAU); c.fill(); c.strokeStyle = 'rgba(0,0,0,0.35)'; c.lineWidth = 1; c.stroke(); }
+    c.fillStyle = '#ffd21f'; c.beginPath(); c.arc(tx, y0, r * 0.035, 0, TAU); c.fill();
+  }
+  function stuck(x, y) { var s = 1; c.strokeStyle = '#d7b377'; c.lineWidth = 3; c.beginPath(); c.moveTo(x, y); c.lineTo(x + 5 * s, y + 20 * s); c.stroke(); c.fillStyle = '#e53935'; c.beginPath(); c.moveTo(x + 4, y + 14); c.lineTo(x + 12, y + 28); c.lineTo(x + 2, y + 24); c.closePath(); c.fill(); c.fillStyle = '#2d7be0'; c.beginPath(); c.moveTo(x + 3, y + 12); c.lineTo(x - 5, y + 24); c.lineTo(x + 4, y + 20); c.closePath(); c.fill(); }
+  function bow() {
+    var p = phase === 'draw' ? power() : 0, bx = 600, by = H + 30, pull = p * 38, sg = phase === 'draw' ? sway() : [0, 0];
+    c.strokeStyle = '#7a4a1e'; c.lineWidth = 11; c.lineCap = 'round'; c.beginPath(); c.moveTo(bx - 130, by + 60); c.quadraticCurveTo(bx - 90, by - 210 - p * 8, bx - 6, by - 150); c.stroke();
+    c.beginPath(); c.moveTo(bx + 120, by + 60); c.quadraticCurveTo(bx + 100, by - 210 - p * 8, bx + 6 - 6, by - 150); c.stroke();
+    c.strokeStyle = '#f4f0e0'; c.lineWidth = 2.5; c.beginPath(); c.moveTo(bx - 6, by - 150); c.lineTo(bx - 6 + sg[0] * 0.3, by - 90 + pull * 1.6); c.lineTo(bx - 6, by - 150); c.stroke();
+    if (phase === 'draw' || phase === 'aim') {
+      c.strokeStyle = '#d7b377'; c.lineWidth = 5; c.beginPath(); c.moveTo(bx - 6 + sg[0] * 0.3, by - 90 + pull * 1.6); c.lineTo(bx - 6 + (ax - bx) * 0.12, by - 340 + (ay - 250) * 0.15 + 0); c.stroke();
+      c.fillStyle = '#cfd8dc'; c.beginPath(); c.moveTo(bx - 6 + (ax - bx) * 0.12 - 5, by - 330); c.lineTo(bx - 6 + (ax - bx) * 0.12 + 5, by - 330); c.lineTo(bx - 6 + (ax - bx) * 0.12, by - 352); c.fill();
+    }
+    c.lineCap = 'butt';
+  }
+  function crosshair() {
+    var sg = sway(), x = ax + sg[0], y = ay + sg[1], r = 22;
+    c.strokeStyle = phase === 'draw' ? '#ff3b30' : 'rgba(255,255,255,0.9)'; c.lineWidth = 3;
+    c.beginPath(); c.arc(x, y, r, 0, TAU); c.stroke(); c.beginPath(); c.moveTo(x - r - 8, y); c.lineTo(x - 6, y); c.moveTo(x + 6, y); c.lineTo(x + r + 8, y); c.moveTo(x, y - r - 8); c.lineTo(x, y - 6); c.moveTo(x, y + 6); c.lineTo(x, y + r + 8); c.stroke();
+    c.fillStyle = c.strokeStyle; c.beginPath(); c.arc(x, y, 2.5, 0, TAU); c.fill();
+  }
+  function hud() {
+    var i, wx = 110, wy = 62, s = Math.abs(wind) / LV[cfg.l].wind;
+    c.fillStyle = 'rgba(0,0,0,0.45)'; c.fillRect(10, 8, 200, 100); TV.text('Wind', 110, 24, 18, '#fff', 'center');
+    c.strokeStyle = '#ffd21f'; c.fillStyle = '#ffd21f'; c.lineWidth = 5; var L = wind / LV[cfg.l].wind * 70;
+    c.beginPath(); c.moveTo(wx - L, wy); c.lineTo(wx + L, wy); c.stroke(); c.beginPath(); c.moveTo(wx + L + (L >= 0 ? 12 : -12), wy); c.lineTo(wx + L, wy - 8); c.lineTo(wx + L, wy + 8); c.closePath(); c.fill();
+    TV.text((wind < 0 ? '◀ ' : '') + Math.abs(wind).toFixed(1) + (wind > 0 ? ' ▶' : ''), 110, 92, 18, '#fff', 'center');
+    c.fillStyle = 'rgba(0,0,0,0.45)'; c.fillRect(W - 290, 8, 280, 100);
+    TV.text('Round ' + (Math.min(rd, 2) + 1) + '/3  •  ' + R().d + ' m', W - 150, 28, 20, '#fff', 'center');
+    TV.text('Arrow ' + Math.min(shot + (phase === 'result' ? 0 : 1), PER) + '/' + PER, W - 150, 56, 20, '#fff', 'center');
+    TV.text('Score: ' + total(), W - 150, 90, 28, '#ffd21f', 'center');
+    TV.text('Best: ' + best, W / 2, 24, 18, '#fff', 'center');
+    if (phase === 'draw') {
+      var p = power(); c.fillStyle = 'rgba(0,0,0,0.55)'; c.fillRect(300, H - 36, 360, 22); var g = c.createLinearGradient(300, 0, 660, 0); g.addColorStop(0, '#e53935'); g.addColorStop(0.6, '#ffd21f'); g.addColorStop(1, '#43c463'); c.fillStyle = g; c.fillRect(302, H - 34, 356 * p, 18);
+      c.strokeStyle = '#fff'; c.lineWidth = 2; c.strokeRect(300, H - 36, 360, 22); TV.text('Power', 290, H - 25, 16, '#fff', 'right');
+      c.fillStyle = 'rgba(0,0,0,0.55)'; c.fillRect(300, H - 64, 360, 14); c.fillStyle = '#4aa3ff'; c.fillRect(302, H - 62, 356 * breath, 10); TV.text('Breath (hold 1)', 290, H - 57, 14, '#fff', 'right');
+      TV.text(p < 1 ? 'Draw...' : 'Full draw! OK to release', W / 2, 140, 22, '#fff', 'center');
+    } else if (phase === 'aim') TV.text('Arrows: aim     OK: draw the bow', W / 2, 140, 22, '#fff', 'center');
+    if ((phase === 'result' || phase === 'round') && msg) TV.text(msg, W / 2, 110, msg.length > 14 ? 38 : 56, '#ffd21f', 'center');
+  }
+  function menu() {
+    c.fillStyle = 'rgba(0,0,0,0.5)'; c.fillRect(250, 30, 460, 480); TV.text('Archery', 480, 90, 56, '#ffd21f', 'center');
+    TV.text('3 rounds • 5 arrows each • solo', 480, 140, 20, '#fff', 'center');
+    c.fillStyle = 'rgba(255,210,31,0.3)'; c.fillRect(280, 180, 400, 84); TV.text('Difficulty', 480, 202, 16, '#ddd', 'center'); TV.text('◀  ' + LV[cfg.l].n + '  ▶', 480, 240, 32, '#ffd21f', 'center');
+    TV.text('Press OK to start', 480, 320, 34, '#43c463', 'center');
+    TV.text('Aim with the arrows, press OK to draw the bow,', 480, 380, 18, '#fff', 'center'); TV.text('press OK again to let go. Wind pushes the arrow;', 480, 406, 18, '#fff', 'center'); TV.text('a weak draw makes it drop. Hold 1 to steady your aim.', 480, 432, 18, '#fff', 'center');
+    TV.text('Best (' + LV[cfg.l].n + '): ' + best + ' / 150', 480, 480, 22, '#ffd21f', 'center');
+  }
+  function draw() {
+    var i, tx = mode === 'menu' ? 480 : tgtX(t), a, fp, k;
+    scene(); target(tx);
+    for (i = 0; i < arrows.length; i++) { a = arrows[i]; if (a.rd === rd && a.p >= 0) stuck(tx + a.x, tgy + a.y); }
+    if (mode === 'play' && phase === 'fly' && fly) {
+      fp = fly.u; k = 1 - fp * 0.85; var sx = 600 + (fly.x - 600) * fp, sy = H + 30 + (fly.y - (H + 30)) * fp - Math.sin(fp * Math.PI) * 60;
+      c.strokeStyle = '#d7b377'; c.lineWidth = 5 * k + 1; c.beginPath(); c.moveTo(sx, sy); c.lineTo(sx + (600 - sx) * 0.1 * k, sy + 70 * k); c.stroke();
+      c.fillStyle = '#cfd8dc'; c.beginPath(); c.arc(sx, sy, 3 * k + 1, 0, TAU); c.fill();
+    }
+    for (i = 0; i < parts.length; i++) { c.globalAlpha = Math.max(0, parts[i].life * 1.4); c.fillStyle = parts[i].col; c.fillRect(parts[i].x, parts[i].y, 4, 4); }
+    c.globalAlpha = 1;
+    if (mode === 'menu') { menu(); return; }
+    bow(); if (mode === 'play' && (phase === 'aim' || phase === 'draw')) crosshair(); hud();
+    if (mode === 'end') {
+      c.fillStyle = 'rgba(0,0,0,0.65)'; c.fillRect(230, 80, 500, 360); TV.text('Round over!', 480, 125, 44, '#ffd21f', 'center');
+      TV.text('Total: ' + total() + ' / 150', 480, 190, 40, '#fff', 'center'); TV.text('Rounds: ' + score[0] + '  +  ' + score[1] + '  +  ' + score[2], 480, 240, 24, '#ddd', 'center');
+      TV.text(rank(total()), 480, 290, 32, '#43c463', 'center'); if (newBest) TV.text('NEW BEST!', 480, 335, 30, '#ff8a65', 'center');
+      TV.text('OK: play again    Back: menu', 480, 395, 22, '#fff', 'center');
+    }
+  }
+  TV.loop(update, draw);
+})();
+</script>
+
+</body></html>

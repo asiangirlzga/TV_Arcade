@@ -1,0 +1,464 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Carrom</title>
+<style>
+  html,body{margin:0;height:100%;background:#0b1030;overflow:hidden;font-family:Arial,Helvetica,sans-serif;touch-action:none;-webkit-user-select:none;user-select:none}
+  #wrap{position:relative;width:100%;height:100%;display:-webkit-flex;display:flex;-webkit-align-items:center;align-items:center;-webkit-justify-content:center;justify-content:center}
+  canvas{display:block;background:#0b1030}
+  #toast{position:absolute;left:0;right:0;bottom:3%;text-align:center;color:#cfd6ff;font-size:18px;text-shadow:0 1px 3px #000;pointer-events:none;opacity:0;-webkit-transition:opacity .4s;transition:opacity .4s}
+  #pad{position:absolute;left:0;right:0;bottom:0;display:none;padding:12px;box-sizing:border-box;pointer-events:none;-webkit-justify-content:space-between;justify-content:space-between;-webkit-align-items:flex-end;align-items:flex-end}
+  .touch #pad{display:-webkit-flex;display:flex}
+  .pb{pointer-events:auto;width:68px;height:68px;border-radius:50%;background:rgba(255,255,255,.2);border:2px solid rgba(255,255,255,.45);color:#fff;font-size:24px;line-height:64px;text-align:center;margin:4px;display:inline-block;-webkit-tap-highlight-color:transparent}
+  .pb.on{background:rgba(255,255,255,.5)}
+  #exit{position:absolute;right:8px;top:6px;color:#fff;background:rgba(0,0,0,.35);border-radius:6px;padding:6px 10px;font-size:15px;display:none}
+  .touch #exit{display:block}
+</style></head>
+<body><div id="wrap">
+  <canvas id="c" width="960" height="540"></canvas>
+  <div id="toast"></div>
+  <div id="exit">Menu</div>
+  <div id="pad"><div><span class="pb" data-k="left">&#9664;</span><span class="pb" data-k="right">&#9654;</span></div>
+  <div><span class="pb" data-k="up">&#9650;</span><span class="pb" data-k="down">&#9660;</span><span class="pb" data-k="ok">OK</span><span class="pb" id="vw" data-k="view" style="display:none">2D/3D</span></div></div>
+</div>
+<script>
+'use strict';
+/* ---------- TV: input, loop, audio, helpers ---------- */
+var TV = (function () {
+  var T = {}, cv = document.getElementById('c'), handlers = [], held = {}, actx = null, muted = false;
+  T.cv = cv; T.ctx = cv.getContext('2d'); T.W = cv.width; T.H = cv.height; T.held = held; T.hint = "Left\/Right: striker, OK. Left\/Right: aim, OK. OK: stop the bar and shoot.";
+
+  /* Turn any key (TV remote, keyboard, game pad app) into: left right up down ok back start */
+  function norm(e) {
+    var k = e.key, c = e.keyCode || e.which;
+    if (k === 'ArrowLeft' || c === 37 || c === 21 || k === 'a' || k === 'A') return 'left';
+    if (k === 'ArrowRight' || c === 39 || c === 22 || k === 'd' || k === 'D') return 'right';
+    if (k === 'ArrowUp' || c === 38 || c === 19 || k === 'w' || k === 'W') return 'up';
+    if (k === 'ArrowDown' || c === 40 || c === 20 || k === 's' || k === 'S') return 'down';
+    if (k === 'Enter' || c === 13 || c === 23 || k === ' ' || c === 32 || k === 'Select' || c === 96 || k === 'z' || k === 'Z') return 'ok';
+    if (k === 'Escape' || c === 27 || c === 8 || c === 4 || c === 461 || c === 10009 || c === 10182 || c === 97 || k === 'GoBack' || k === 'BrowserBack') return 'back';
+    if (k === '1' || c === 403 || k === 'q' || k === 'Q') return 'k1';
+    if (k === '2' || c === 405) return 'k2';
+    if (k === '3' || c === 404 || k === 'e' || k === 'E') return 'k3';
+    if (k === '4' || c === 406 || k === 'h' || k === 'H') return 'k4';
+    if (k === 'v' || k === 'V') return 'view';
+    if (k === 'p' || k === 'P' || c === 80 || c === 108 || c === 415 || c === 179) return 'start';
+    return '';
+  }
+  function fire(type, key, rep) {
+    if (type === 'down') { if (!rep) held[key] = true; } else held[key] = false;
+    for (var i = 0; i < handlers.length; i++) { try { handlers[i](type, key, !!rep); } catch (err) { if (window.console) console.error(err); } }
+  }
+  T.on = function (fn) { handlers.push(fn); };
+  T.fire = fire;
+  /* Absolute pen from the phone's Pen Pad: x,y in canvas pixels, down = pen touching, f = pressure 0..1 */
+  var penFns = []; T.penAware = false;
+  T.onPen = function (fn) { T.penAware = true; penFns.push(fn); };
+  T.firePen = function (nx, ny, isDown, f) {
+    var e = { x: Math.max(0, Math.min(1, nx)) * T.W, y: Math.max(0, Math.min(1, ny)) * T.H, down: !!isDown, f: f || 0 };
+    for (var i = 0; i < penFns.length; i++) { try { penFns[i](e); } catch (err) { if (window.console) console.error(err); } }
+  };
+  window.addEventListener('keydown', function (e) {
+    var k = norm(e); if (!k) return;
+    e.preventDefault(); fire('down', k, e.repeat);
+  }, false);
+  window.addEventListener('keyup', function (e) {
+    var k = norm(e); if (!k) return;
+    e.preventDefault(); fire('up', k, false);
+  }, false);
+
+  /* Touch pad for phones and tablets */
+  window.addEventListener('touchstart', function () { document.documentElement.className = 'touch'; T.fit(); }, false);
+  var btns = document.querySelectorAll('.pb');
+  for (var i = 0; i < btns.length; i++) (function (b) {
+    var k = b.getAttribute('data-k');
+    function on(e) { e.preventDefault(); b.className = 'pb on'; fire('down', k, false); }
+    function off(e) { e.preventDefault(); b.className = 'pb'; fire('up', k, false); }
+    b.addEventListener('touchstart', on, false); b.addEventListener('touchend', off, false); b.addEventListener('touchcancel', off, false);
+    b.addEventListener('mousedown', on, false); b.addEventListener('mouseup', off, false); b.addEventListener('mouseleave', off, false);
+  })(btns[i]);
+  document.getElementById('exit').addEventListener('click', function () { T.exit(); }, false);
+
+  T.exit = function () { window.location.href = 'index.html'; };
+
+  /* Scale the 960x540 canvas to fit the screen */
+  T.fit = function () {
+    var r = Math.min(window.innerWidth / T.W, window.innerHeight / T.H);
+    cv.style.width = Math.floor(T.W * r) + 'px'; cv.style.height = Math.floor(T.H * r) + 'px';
+  };
+  window.addEventListener('resize', T.fit, false); T.fit();
+
+
+  /* 2D / 3D view: ?v=2d or ?v=3d, remembered, default 3d. Press V (or the 2D/3D pad button) to switch. */
+  T.view = function () {
+    var m = /[?&]v=(2d|3d)/.exec(window.location.search);
+    if (m) return m[1];
+    return T.store.get('view', '3d') === '2d' ? '2d' : '3d';
+  };
+  T.dual = false;
+  T.pick = function (d2, d3) {
+    T.dual = true; var vw = document.getElementById('vw'); if (vw) vw.style.display = '';
+    return function () { if (T.view() === '2d') d2(); else d3(); };
+  };
+  T.on(function (type, key) {
+    if (type !== 'down' || key !== 'view' || !T.dual) return;
+    var n = T.view() === '2d' ? '3d' : '2d'; T.store.set('view', n);
+    if (window.history && history.replaceState) { try { history.replaceState(null, '', window.location.pathname); } catch (e) { /* ignore */ } }
+    T.toast('View: ' + n.toUpperCase(), 1500);
+  });
+
+  T.loop = function (update, draw) {
+    var last = 0;
+    function frame(now) {
+      if (!last) last = now;
+      var dt = Math.min(0.05, Math.max(0, (now - last) / 1000)); last = now;
+      update(dt); draw();
+      window.requestAnimationFrame(frame);
+    }
+    window.requestAnimationFrame(frame);
+  };
+
+  T.toast = function (msg, ms) {
+    var el = document.getElementById('toast'); el.textContent = msg; el.style.opacity = 1;
+    clearTimeout(T._tt); T._tt = setTimeout(function () { el.style.opacity = 0; }, ms || 4000);
+  };
+
+  T.store = {
+    get: function (k, d) { try { var v = window.localStorage.getItem('tvarcade_' + k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } },
+    set: function (k, v) { try { window.localStorage.setItem('tvarcade_' + k, JSON.stringify(v)); } catch (e) { /* ignore */ } }
+  };
+
+  T.ac = function () { try { if (!actx) actx = new (window.AudioContext || window.webkitAudioContext)(); return actx; } catch (e) { return null; } };
+  T.setMuted = function (m) { muted = !!m; };
+  T.isMuted = function () { return muted; };
+  T.beep = function (freq, dur, type, vol, slide) {
+    if (muted) return;
+    try {
+      if (!actx) actx = new (window.AudioContext || window.webkitAudioContext)();
+      var t = actx.currentTime, o = actx.createOscillator(), g = actx.createGain();
+      o.type = type || 'square'; o.frequency.setValueAtTime(freq, t);
+      if (slide) o.frequency.linearRampToValueAtTime(slide, t + dur);
+      g.gain.setValueAtTime(vol || 0.1, t); g.gain.linearRampToValueAtTime(0, t + dur);
+      o.connect(g); g.connect(actx.destination); o.start(t); o.stop(t + dur);
+    } catch (e) { /* no audio */ }
+  };
+
+  /* Text with a dark outline so it reads on any background */
+  T.text = function (s, x, y, size, color, align) {
+    var c = T.ctx; c.font = 'bold ' + size + 'px Arial, Helvetica, sans-serif'; c.textAlign = align || 'center'; c.textBaseline = 'middle';
+    c.lineWidth = Math.max(3, size / 6); c.strokeStyle = 'rgba(8,12,40,.85)'; c.lineJoin = 'round'; c.strokeText(s, x, y);
+    c.fillStyle = color || '#fff'; c.fillText(s, x, y);
+  };
+  T.panel = function (title, lines, accent) {
+    var c = T.ctx; c.fillStyle = 'rgba(8,12,40,.72)'; c.fillRect(0, 0, T.W, T.H);
+    T.text(title, T.W / 2, T.H * 0.30, 64, accent || '#ffd21f');
+    for (var i = 0; i < lines.length; i++) T.text(lines[i], T.W / 2, T.H * 0.46 + i * 38, 26, '#dfe5ff');
+  };
+  T.rnd = function (a, b) { return a + Math.random() * (b - a); };
+  T.clamp = function (v, a, b) { return Math.max(a, Math.min(b, v)); };
+
+  window.setTimeout(function () { T.toast(T.hint, 6000); }, 600);
+  return T;
+})();
+</script>
+<script>
+(function () {
+  var c = TV.ctx, W = TV.W, H = TV.H, TAU = Math.PI * 2;
+  var X0 = 44, Y0 = 44, S = 452, MX = X0 + S / 2, MY = Y0 + S / 2, RC = 12, RS = 16, FR = 1.05, REST = 8;
+  var POCKETS = [[X0 + 7, Y0 + 7], [X0 + S - 7, Y0 + 7], [X0 + 7, Y0 + S - 7], [X0 + S - 7, Y0 + S - 7]], PR = 22;
+  var YB = Y0 + S - 62, YT = Y0 + 62, XMIN = X0 + 72, XMAX = X0 + S - 72;
+  var LEVELS = ['Easy', 'Medium', 'Hard'], NAMES = ['White', 'Black'];
+
+  var bodies = [], cfg = TV.store.get('carrom_cfg', { m: 0, l: 1 });
+  if (!cfg || typeof cfg.m !== 'number') cfg = { m: 0, l: 1 };
+  var mode = 'menu', row = 0, phase = 'place', turn = 0, sx = MX, ang = 0, pw = 0, pwDir = 1, scores = [0, 0], pocketed = [0, 0], queen = 0, pending = -1, qOwner = -1, log = null, msg = '', msgT = 0, t = 0, winner = -1, endTxt = '', aiT = 0, aiShot = null, lastBeep = 0, parts = [], shotNo = 0;
+
+  function human(p) { return cfg.m === 0 ? p === 0 : true; }
+  function by(p) { return p === 0 ? YB : YT; }
+  function mk(x, y, type) { return { x: x, y: y, vx: 0, vy: 0, r: type === 's' ? RS : RC, m: type === 's' ? 2.2 : 1, type: type, alive: true }; }
+  function setup() {
+    var i, k, a, r, p;
+    bodies = [mk(MX, YB, 's')];
+    bodies.push(mk(MX, MY, 'q'));
+    for (i = 0; i < 6; i++) { a = i * TAU / 6 + 0.5236; r = 2 * RC + 0.5; p = mk(MX + Math.cos(a) * r, MY + Math.sin(a) * r, i % 2 ? 'b' : 'w'); bodies.push(p); }
+    for (i = 0; i < 6; i++) { a = i * TAU / 6; r = 2 * RC * 2 + 0.5; p = mk(MX + Math.cos(a) * r, MY + Math.sin(a) * r, i % 2 ? 'w' : 'b'); bodies.push(p); }
+    for (i = 0; i < 6; i++) { a = i * TAU / 6 + 0.5236; r = 2 * RC * 1.7321 + 0.5; p = mk(MX + Math.cos(a) * r, MY + Math.sin(a) * r, i % 2 ? 'b' : 'w'); bodies.push(p); }
+    scores = [0, 0]; pocketed = [0, 0]; queen = 0; pending = -1; qOwner = -1; turn = 0; winner = -1; msg = ''; msgT = 0; log = null; parts = [];
+  }
+  function mine(b, p) { return b.type === (p === 0 ? 'w' : 'b'); }
+  function remaining(type) { var n = 0, i; for (i = 1; i < bodies.length; i++) if (bodies[i].alive && bodies[i].type === type) n++; return n; }
+
+  /* ------------------------------------------------------------ physics (also used by the computer to try shots) */
+  function stepWorld(bs, dt, ev) {
+    var i, j, a, b, n = bs.length, f = Math.exp(-FR * dt), dx, dy, d, mn, ov, rel, jn, k, sp;
+    for (i = 0; i < n; i++) {
+      a = bs[i]; if (!a.alive) continue;
+      a.x += a.vx * dt; a.y += a.vy * dt; a.vx *= f; a.vy *= f;
+      if (a.vx * a.vx + a.vy * a.vy < REST * REST) { a.vx = 0; a.vy = 0; }
+      if (a.x - a.r < X0) { a.x = X0 + a.r; if (a.vx < 0) { a.vx = -a.vx * 0.75; if (ev) ev.hit(Math.abs(a.vx)); } }
+      if (a.x + a.r > X0 + S) { a.x = X0 + S - a.r; if (a.vx > 0) { a.vx = -a.vx * 0.75; if (ev) ev.hit(Math.abs(a.vx)); } }
+      if (a.y - a.r < Y0) { a.y = Y0 + a.r; if (a.vy < 0) { a.vy = -a.vy * 0.75; if (ev) ev.hit(Math.abs(a.vy)); } }
+      if (a.y + a.r > Y0 + S) { a.y = Y0 + S - a.r; if (a.vy > 0) { a.vy = -a.vy * 0.75; if (ev) ev.hit(Math.abs(a.vy)); } }
+      for (k = 0; k < 4; k++) {
+        dx = a.x - POCKETS[k][0]; dy = a.y - POCKETS[k][1];
+        if (dx * dx + dy * dy < PR * PR) { a.alive = false; a.vx = 0; a.vy = 0; if (ev) ev.pocket(a, k); break; }
+      }
+    }
+    for (i = 0; i < n; i++) {
+      a = bs[i]; if (!a.alive) continue;
+      for (j = i + 1; j < n; j++) {
+        b = bs[j]; if (!b.alive) continue;
+        dx = b.x - a.x; dy = b.y - a.y; mn = a.r + b.r;
+        if (dx > mn || dx < -mn || dy > mn || dy < -mn) continue;
+        d = dx * dx + dy * dy; if (d >= mn * mn || d === 0) continue;
+        d = Math.sqrt(d); dx /= d; dy /= d; ov = mn - d;
+        a.x -= dx * ov * b.m / (a.m + b.m); a.y -= dy * ov * b.m / (a.m + b.m); b.x += dx * ov * a.m / (a.m + b.m); b.y += dy * ov * a.m / (a.m + b.m);
+        rel = (b.vx - a.vx) * dx + (b.vy - a.vy) * dy;
+        if (rel < 0) { jn = -(1.9) * rel / (1 / a.m + 1 / b.m); a.vx -= jn * dx / a.m; a.vy -= jn * dy / a.m; b.vx += jn * dx / b.m; b.vy += jn * dy / b.m; if (ev) ev.hit(-rel); }
+      }
+    }
+    sp = 0; for (i = 0; i < n; i++) if (bs[i].alive) { sp += Math.abs(bs[i].vx) + Math.abs(bs[i].vy); }
+    return sp;
+  }
+  function moving(bs) { for (var i = 0; i < bs.length; i++) if (bs[i].alive && (bs[i].vx || bs[i].vy)) return true; return false; }
+  function clone(bs) { var o = [], i; for (i = 0; i < bs.length; i++) { var b = bs[i]; o.push({ x: b.x, y: b.y, vx: b.vx, vy: b.vy, r: b.r, m: b.m, type: b.type, alive: b.alive }); } return o; }
+
+  /* ------------------------------------------------------------ game flow */
+  function dirOf(p, a) { return p === 0 ? [Math.sin(a), -Math.cos(a)] : [Math.sin(a), Math.cos(a)]; }
+  function free(x, y, skip) { var i, b; for (i = 1; i < bodies.length; i++) { b = bodies[i]; if (!b.alive || b === skip) continue; if ((b.x - x) * (b.x - x) + (b.y - y) * (b.y - y) < (RS + RC + 1) * (RS + RC + 1)) return false; } return true; }
+  function spot(b) {     /* put a coin back in the middle (or the nearest free place) */
+    var k, a, r;
+    for (r = 0; r < 120; r += 14) for (k = 0; k < (r ? 8 : 1); k++) { a = k * TAU / 8; b.x = MX + Math.cos(a) * r; b.y = MY + Math.sin(a) * r; if (spotOk(b)) { b.alive = true; b.vx = 0; b.vy = 0; return; } }
+    b.alive = true;
+  }
+  function spotOk(b) { var i, o; for (i = 0; i < bodies.length; i++) { o = bodies[i]; if (o === b || !o.alive) continue; if ((o.x - b.x) * (o.x - b.x) + (o.y - b.y) * (o.y - b.y) < (o.r + b.r + 1) * (o.r + b.r + 1)) return false; } return true; }
+  function shoot(power) {
+    var s = bodies[0], d = dirOf(turn, ang), v = 280 + power * 1250;
+    s.alive = true; s.vx = d[0] * v; s.vy = d[1] * v; log = { own: 0, opp: 0, q: false, foul: false }; phase = 'roll'; shotNo++; TV.beep(180, 0.1, 'square', 0.1, -60);
+  }
+  var EV = {
+    hit: function (v) { var now = t; if (now - lastBeep < 0.04) return; lastBeep = now; TV.beep(260 + Math.min(500, v * 0.8), 0.04, 'square', Math.min(0.1, 0.02 + v / 4000)); },
+    pocket: function (b) {
+      TV.beep(140, 0.25, 'sine', 0.12, -60); var i; for (i = 0; i < 10; i++) parts.push({ x: b.x, y: b.y, vx: (Math.random() - 0.5) * 220, vy: (Math.random() - 0.5) * 220, life: 0.7, col: i % 2 ? '#ffd21f' : '#fff' });
+      if (b.type === 's') log.foul = true; else if (b.type === 'q') log.q = true; else if (mine(b, turn)) log.own++; else log.opp++;
+      if (b.type === 'w') pocketed[0]++; else if (b.type === 'b') pocketed[1]++;
+    }
+  };
+  function resolve() {
+    var i, keep = false, txt = [], p = turn, o = 1 - turn, ret;
+    if (log.foul) {
+      txt.push('Foul! Striker pocketed');
+      for (i = 1; i < bodies.length; i++) { if (!bodies[i].alive && mine(bodies[i], p)) { spot(bodies[i]); pocketed[p]--; txt.push('a coin returns'); break; } }
+      if (pending === p) { for (i = 1; i < bodies.length; i++) if (bodies[i].type === 'q') { spot(bodies[i]); } pending = -1; }
+    } else {
+      if (log.q) {
+        if (log.own > 0) { qOwner = p; queen = 1; txt.push('Queen covered! +3'); pending = -1; keep = true; }
+        else { pending = p; txt.push('Queen! Now cover it'); keep = true; }
+      } else if (pending === p) {
+        if (log.own > 0) { qOwner = p; queen = 1; txt.push('Queen covered! +3'); pending = -1; keep = true; }
+        else { for (i = 1; i < bodies.length; i++) if (bodies[i].type === 'q') spot(bodies[i]); pending = -1; txt.push('Queen not covered'); }
+      }
+      if (log.own > 0) { keep = true; if (!log.q) txt.push('+' + log.own + (log.own > 1 ? ' coins' : ' coin')); }
+      if (log.opp > 0) txt.push(log.opp + ' of ' + NAMES[o] + "'s coins pocketed");
+    }
+    /* end of game: someone pocketed all 9 of their own */
+    for (p = 0; p < 2; p++) if (pocketed[p] >= 9 && remaining(p === 0 ? 'w' : 'b') === 0 && pending < 0) {
+      winner = p; var pts = remaining(p === 0 ? 'b' : 'w') + (qOwner === p ? 3 : 0); mode = 'end';
+      if (cfg.m === 0 && p === 0) { var best = TV.store.get('carrom_best', 0); if (pts > best) TV.store.set('carrom_best', pts); }
+      endTxt = (cfg.m === 0 ? (p === 0 ? 'You win!' : 'Computer wins!') : NAMES[p] + ' wins!') + '  Points: ' + pts;
+      for (i = 0; i < 5; i++) (function (k) { setTimeout(function () { TV.beep(523 + k * 130, 0.2, 'triangle', 0.1); }, k * 140); })(i);
+      return;
+    }
+    if (!keep) turn = 1 - turn;
+    msg = txt.join('  •  ') || (keep ? '' : 'No coins'); msgT = msg ? 2.2 : 0;
+    nextTurn();
+  }
+  function nextTurn() {
+    var s = bodies[0]; s.vx = 0; s.vy = 0; s.alive = true; s.y = by(turn); s.x = MX; ang = 0; phase = 'place';
+    if (!free(s.x, s.y, s)) { var k; for (k = 1; k < 10; k++) { if (free(MX + k * 20, s.y, s)) { s.x = MX + k * 20; break; } if (free(MX - k * 20, s.y, s)) { s.x = MX - k * 20; break; } } }
+    sx = s.x;
+    if (!human(turn)) { phase = 'ai'; aiT = 0.8; aiShot = null; }
+  }
+  function newGame() { setup(); mode = 'play'; TV.store.set('carrom_cfg', cfg); nextTurn(); }
+
+  /* ------------------------------------------------------------ the computer player */
+  function planShot() {
+    var p = turn, lvl = cfg.l, s0 = bodies[0], i, k, j, cands = [], own = [], xs = [], yb = by(p), sgn = p === 0 ? -1 : 1, cx, g, dx, dy, dl, ux, uy, ca, cb, sc, best = null, bs = -1e9, n, x, q;
+    for (i = 1; i < bodies.length; i++) if (bodies[i].alive && (mine(bodies[i], p) || (pending === p && bodies[i].type === 'q'))) own.push(bodies[i]);
+    for (k = 0; k < 9; k++) { x = XMIN + (XMAX - XMIN) * k / 8; if (free(x, yb, s0)) xs.push(x); }
+    if (!xs.length) xs.push(MX);
+    for (i = 0; i < own.length; i++) {
+      q = own[i];
+      for (k = 0; k < 4; k++) {
+        dx = q.x - POCKETS[k][0]; dy = q.y - POCKETS[k][1]; dl = Math.sqrt(dx * dx + dy * dy) || 1; ux = dx / dl; uy = dy / dl;
+        g = [q.x + ux * (q.r + RS), q.y + uy * (q.r + RS)];
+        if (g[0] < X0 + RS || g[0] > X0 + S - RS || g[1] < Y0 + RS || g[1] > Y0 + S - RS) continue;
+        for (j = 0; j < xs.length; j++) {
+          dx = g[0] - xs[j]; dy = g[1] - yb; dl = Math.sqrt(dx * dx + dy * dy) || 1;
+          if (dy * sgn < 0 || Math.abs(dx / dl) > 0.94) continue;
+          cb = (dx / dl) * (-ux) + (dy / dl) * (-uy);       /* how straight the cut is (1 = straight into the pocket) */
+          if (cb < 0.25) continue;
+          cands.push({ x: xs[j], a: Math.atan2(dx, p === 0 ? -dy : dy), q: cb - dl / 2000, d: dl + Math.sqrt((q.x - POCKETS[k][0]) * (q.x - POCKETS[k][0]) + (q.y - POCKETS[k][1]) * (q.y - POCKETS[k][1])) });
+        }
+      }
+    }
+    cands.sort(function (u, v) { return v.q - u.q; });
+    n = [14, 34, 70][lvl]; if (cands.length > n) cands.length = n;
+    for (i = 0; i < cands.length; i++) {
+      var cd = cands[i], pw2 = Math.max(0.12, Math.min(1, (cd.d * 1.5 - 150) / 1250 + 0.1)), sim = clone(bodies), res = { own: 0, opp: 0, q: 0, foul: 0 }, fr = 0, d = dirOf(p, cd.a), ev;
+      sim[0].x = cd.x; sim[0].y = yb; sim[0].vx = d[0] * (280 + pw2 * 1250); sim[0].vy = d[1] * (280 + pw2 * 1250);
+      ev = { hit: function () { }, pocket: function (b) { if (b.type === 's') res.foul++; else if (b.type === 'q') res.q++; else if (mine(b, p)) res.own++; else res.opp++; } };
+      while (fr < 420 && moving(sim)) { stepWorld(sim, 1 / 180, ev); stepWorld(sim, 1 / 180, ev); stepWorld(sim, 1 / 180, ev); fr++; }
+      sc = res.own * 10 + res.q * (pending === p ? 12 : 6) - res.opp * 6 - res.foul * 30 + cd.q;
+      if (sc > bs) { bs = sc; best = { x: cd.x, a: cd.a, p: pw2 }; }
+    }
+    if (!best) {     /* nothing found: hit the nearest own coin */
+      var tg = own.length ? own[0] : bodies[1]; best = { x: MX, a: Math.atan2(tg.x - MX, p === 0 ? -(tg.y - yb) : tg.y - yb), p: 0.55 };
+      if (Math.abs(best.a) > 1.2) best.a = 0;
+    }
+    var err = [0.12, 0.05, 0.012][lvl]; best.a += (Math.random() - 0.5) * 2 * err; best.p = Math.max(0.1, Math.min(1, best.p + (Math.random() - 0.5) * [0.25, 0.1, 0.03][lvl]));
+    return best;
+  }
+
+  TV.on(function (type, key) {
+    if (type !== 'down') return;
+    if (mode === 'menu') {
+      if (key === 'back') { TV.exit(); return; }
+      if (key === 'up') row = (row + 2) % 3; else if (key === 'down') row = (row + 1) % 3;
+      else if (key === 'left' || key === 'right') { if (row === 0) cfg.m = cfg.m ? 0 : 1; else if (row === 1) cfg.l = (cfg.l + 3 + (key === 'left' ? -1 : 1)) % 3; TV.beep(500, 0.05, 'triangle', 0.07); }
+      else if (key === 'ok') { if (row === 2) newGame(); else row++; }
+      return;
+    }
+    if (mode === 'end') { if (key === 'ok') newGame(); else if (key === 'back') mode = 'menu'; return; }
+    if (key === 'back') { if (phase === 'aim') phase = 'place'; else if (phase === 'power') phase = 'aim'; else mode = 'menu'; return; }
+    if (!human(turn)) return;
+    if (key === 'ok') {
+      if (phase === 'place') { if (free(sx, by(turn), bodies[0])) { phase = 'aim'; TV.beep(600, 0.05, 'triangle', 0.08); } else TV.beep(150, 0.1, 'sawtooth', 0.07); }
+      else if (phase === 'aim') { phase = 'power'; pw = 0; pwDir = 1; TV.beep(700, 0.05, 'triangle', 0.08); }
+      else if (phase === 'power') shoot(pw);
+    }
+  });
+  (function () {     /* nothing extra needed on touch screens: the pad already has arrows, OK and Back */ })();
+
+  function update(dt) {
+    var i, h = TV.held, s = bodies[0], sp;
+    t += dt;
+    for (i = parts.length - 1; i >= 0; i--) { var p = parts[i]; p.life -= dt; p.x += p.vx * dt; p.y += p.vy * dt; if (p.life <= 0) parts.splice(i, 1); }
+    if (msgT > 0) msgT -= dt;
+    if (mode !== 'play') return;
+    if (phase === 'place' && human(turn)) {
+      if (h.left) sx -= 170 * dt; if (h.right) sx += 170 * dt;
+      sx = Math.max(XMIN, Math.min(XMAX, sx)); s.x = sx; s.y = by(turn);
+    } else if (phase === 'aim' && human(turn)) {
+      if (h.left) ang -= 0.9 * dt; if (h.right) ang += 0.9 * dt; ang = Math.max(-1.2, Math.min(1.2, ang));
+    } else if (phase === 'power') {
+      pw += pwDir * dt * 1.15; if (pw >= 1) { pw = 1; pwDir = -1; } if (pw <= 0) { pw = 0; pwDir = 1; }
+    } else if (phase === 'ai') {
+      aiT -= dt;
+      if (!aiShot && aiT < 0.55) { aiShot = planShot(); sx = aiShot.x; s.x = sx; s.y = by(turn); ang = aiShot.a; }
+      if (aiShot && aiT <= 0) { shoot(aiShot.p); aiShot = null; }
+    } else if (phase === 'roll') {
+      for (i = 0; i < 3; i++) stepWorld(bodies, dt / 3, EV);
+      if (!moving(bodies)) { shotLogDone(); }
+    }
+  }
+  function shotLogDone() { phase = 'done'; setTimeout(function () { if (mode === 'play' && phase === 'done') resolve(); }, 450); }
+
+  /* ------------------------------------------------------------ drawing */
+  function coin(b) {
+    var col = b.type === 'w' ? '#f6f1e2' : b.type === 'b' ? '#25252b' : b.type === 'q' ? '#d32f2f' : (turn === 0 ? '#4aa3ff' : '#ffb300');
+    c.fillStyle = 'rgba(0,0,0,0.25)'; c.beginPath(); c.arc(b.x + 2, b.y + 3, b.r, 0, TAU); c.fill();
+    c.fillStyle = col; c.beginPath(); c.arc(b.x, b.y, b.r, 0, TAU); c.fill();
+    c.strokeStyle = b.type === 'w' ? '#a89c7a' : b.type === 'b' ? '#000' : 'rgba(0,0,0,0.45)'; c.lineWidth = 1.5; c.stroke();
+    c.strokeStyle = b.type === 'b' ? 'rgba(255,255,255,0.28)' : 'rgba(0,0,0,0.2)'; c.beginPath(); c.arc(b.x, b.y, b.r * 0.6, 0, TAU); c.stroke();
+    if (b.type === 's') { c.strokeStyle = 'rgba(255,255,255,0.8)'; c.beginPath(); c.arc(b.x, b.y, b.r * 0.35, 0, TAU); c.stroke(); }
+  }
+  function board() {
+    var i, k, a;
+    c.fillStyle = '#5a3a1c'; c.fillRect(X0 - 24, Y0 - 24, S + 48, S + 48);
+    c.fillStyle = '#7a4e25'; c.fillRect(X0 - 14, Y0 - 14, S + 28, S + 28);
+    c.fillStyle = '#ecc98c'; c.fillRect(X0, Y0, S, S);
+    c.strokeStyle = '#8a6a3a'; c.lineWidth = 2; c.strokeRect(X0 + 36, Y0 + 36, S - 72, S - 72);
+    var bl = [YB, YT];
+    for (i = 0; i < 2; i++) { c.beginPath(); c.moveTo(XMIN - 8, bl[i]); c.lineTo(XMAX + 8, bl[i]); c.stroke(); c.beginPath(); c.moveTo(XMIN - 8, bl[i] - 8 * (i ? -1 : 1)); c.lineTo(XMAX + 8, bl[i] - 8 * (i ? -1 : 1)); c.stroke(); c.fillStyle = '#b02a2a'; for (k = 0; k < 2; k++) { c.beginPath(); c.arc(k ? XMAX + 8 : XMIN - 8, bl[i] - 4 * (i ? -1 : 1), 8, 0, TAU); c.fill(); } }
+    for (i = 0; i < 2; i++) { c.beginPath(); c.moveTo(XMIN - 8, YB); } c.beginPath(); c.arc(MX, MY, 52, 0, TAU); c.stroke(); c.beginPath(); c.arc(MX, MY, 14, 0, TAU); c.stroke(); c.fillStyle = '#b02a2a'; c.beginPath(); c.arc(MX, MY, 6, 0, TAU); c.fill();
+    for (a = 0; a < 4; a++) { var px = a % 2 ? X0 + S - 58 : X0 + 58, py = a < 2 ? Y0 + 58 : Y0 + S - 58, sg = a % 2 ? 1 : -1, sv = a < 2 ? -1 : 1; c.strokeStyle = '#8a6a3a'; c.beginPath(); c.moveTo(px, py); c.lineTo(px - sg * 70 + 0, py + sv * 0 - sv * 70); c.stroke(); }
+    for (i = 0; i < 4; i++) { c.fillStyle = '#16100a'; c.beginPath(); c.arc(POCKETS[i][0], POCKETS[i][1], PR, 0, TAU); c.fill(); c.strokeStyle = '#000'; c.lineWidth = 3; c.stroke(); }
+  }
+  function ray(s, d) {     /* where would the striker first touch something? */
+    var best = 1e9, i, b, fx, fy, bq, cq, disc, tt, hit = null, tw;
+    for (i = 1; i < bodies.length; i++) {
+      b = bodies[i]; if (!b.alive) continue;
+      fx = s.x - b.x; fy = s.y - b.y; bq = fx * d[0] + fy * d[1]; cq = fx * fx + fy * fy - (b.r + RS) * (b.r + RS); disc = bq * bq - cq;
+      if (disc > 0) { tt = -bq - Math.sqrt(disc); if (tt > 0 && tt < best) { best = tt; hit = b; } }
+    }
+    tw = 1e9;
+    if (d[0] > 0) tw = Math.min(tw, (X0 + S - RS - s.x) / d[0]); else if (d[0] < 0) tw = Math.min(tw, (X0 + RS - s.x) / d[0]);
+    if (d[1] > 0) tw = Math.min(tw, (Y0 + S - RS - s.y) / d[1]); else if (d[1] < 0) tw = Math.min(tw, (Y0 + RS - s.y) / d[1]);
+    if (tw < best) { best = tw; hit = null; }
+    return { d: best, hit: hit };
+  }
+  function drawPlay() {
+    var i, s = bodies[0], d, r, ex, ey, x, pn = turn;
+    for (i = 1; i < bodies.length; i++) if (bodies[i].alive) coin(bodies[i]);
+    if (s.alive) {
+      if (phase === 'aim' || phase === 'power' || (phase === 'ai' && aiShot)) {
+        d = dirOf(turn, ang); r = ray(s, d); ex = s.x + d[0] * r.d; ey = s.y + d[1] * r.d;
+        c.strokeStyle = 'rgba(255,255,255,0.9)'; c.lineWidth = 3; c.setLineDash([8, 8]); c.beginPath(); c.moveTo(s.x, s.y); c.lineTo(ex, ey); c.stroke(); c.setLineDash([]);
+        c.strokeStyle = 'rgba(255,255,255,0.7)'; c.beginPath(); c.arc(ex, ey, RS, 0, TAU); c.stroke();
+        if (r.hit) { var nx = r.hit.x - ex, ny = r.hit.y - ey, nl = Math.sqrt(nx * nx + ny * ny) || 1; c.strokeStyle = 'rgba(255,230,80,0.9)'; c.beginPath(); c.moveTo(r.hit.x, r.hit.y); c.lineTo(r.hit.x + nx / nl * 60, r.hit.y + ny / nl * 60); c.stroke(); }
+      }
+      coin(s);
+      if (phase === 'place' && !free(sx, by(turn), s)) { c.strokeStyle = '#ff3030'; c.lineWidth = 4; c.beginPath(); c.arc(s.x, s.y, RS + 4, 0, TAU); c.stroke(); }
+      if (phase === 'place' && human(turn)) { TV.text('◀', s.x - 40, s.y, 22, '#fff', 'center'); TV.text('▶', s.x + 40, s.y, 22, '#fff', 'center'); }
+    }
+    for (i = 0; i < parts.length; i++) { c.globalAlpha = Math.max(0, parts[i].life * 1.4); c.fillStyle = parts[i].col; c.fillRect(parts[i].x, parts[i].y, 4, 4); }
+    c.globalAlpha = 1;
+  }
+  function panel() {
+    var x = 550, i, y, who, hint = '';
+    c.fillStyle = 'rgba(0,0,0,0.38)'; c.fillRect(x - 12, 20, 402, 500);
+    TV.text('Carrom', x + 190, 56, 38, '#ffd21f', 'center');
+    for (i = 0; i < 2; i++) {
+      y = 90 + i * 74; who = cfg.m === 0 ? (i === 0 ? 'You' : 'Computer') : 'Player ' + (i + 1);
+      c.fillStyle = i === turn ? 'rgba(255,210,31,0.28)' : 'rgba(255,255,255,0.1)'; c.fillRect(x, y, 378, 66);
+      c.fillStyle = i === 0 ? '#f6f1e2' : '#25252b'; c.beginPath(); c.arc(x + 32, y + 33, 18, 0, TAU); c.fill(); c.strokeStyle = '#999'; c.lineWidth = 2; c.stroke();
+      TV.text(who + ' (' + NAMES[i] + ')', x + 64, y + 22, 20, '#fff', 'left');
+      TV.text('Coins in: ' + pocketed[i] + '/9' + (qOwner === i ? '   Queen +3' : pending === i ? '   Queen (cover it!)' : ''), x + 64, y + 48, 18, '#ffd21f', 'left');
+    }
+    if (phase === 'place') hint = 'Left/Right: slide the striker. OK: set'; else if (phase === 'aim') hint = 'Left/Right: aim. OK: set. Back: undo'; else if (phase === 'power') hint = 'Press OK to stop the bar and SHOOT!';
+    else if (phase === 'roll' || phase === 'done') hint = 'Rolling...'; else if (phase === 'ai') hint = 'Computer is playing...';
+    TV.text((cfg.m === 0 ? (turn === 0 ? 'Your turn' : 'Computer\'s turn') : 'Player ' + (turn + 1) + ' (' + NAMES[turn] + ')'), x + 190, 262, 30, turn === 0 ? '#fff' : '#c9c9ff', 'center');
+    TV.text(hint, x + 190, 300, 18, '#fff', 'center');
+    if (phase === 'power') {
+      c.fillStyle = '#111'; c.fillRect(x + 20, 330, 338, 30); var g = c.createLinearGradient(x + 20, 0, x + 358, 0); g.addColorStop(0, '#43c463'); g.addColorStop(0.6, '#ffd21f'); g.addColorStop(1, '#e53935'); c.fillStyle = g; c.fillRect(x + 22, 332, 334 * pw, 26);
+      c.strokeStyle = '#fff'; c.lineWidth = 3; c.strokeRect(x + 20, 330, 338, 30);
+    }
+    if (msgT > 0 && msg) TV.text(msg, x + 190, 400, msg.length > 34 ? 17 : 22, '#ffd21f', 'center');
+    TV.text('Own coins in: white=' + remaining('w') + ' left, black=' + remaining('b') + ' left', x + 190, 450, 16, '#ddd', 'center');
+    TV.text('Back: step back / menu', x + 190, 490, 16, '#ddd', 'center');
+  }
+  function menu() {
+    var rows = [['Play', cfg.m === 0 ? 'vs Computer' : 'Two Players'], ['Level', cfg.m === 0 ? LEVELS[cfg.l] : '-']], i, y, f, best = TV.store.get('carrom_best', 0);
+    c.fillStyle = 'rgba(0,0,0,0.45)'; c.fillRect(538, 20, 402, 500);
+    TV.text('Carrom', 740, 80, 52, '#ffd21f', 'center');
+    for (i = 0; i < 3; i++) {
+      y = 130 + i * 100; f = i === row; c.fillStyle = f ? 'rgba(255,210,31,0.3)' : 'rgba(255,255,255,0.1)'; c.fillRect(570, y, 340, 84);
+      if (i < 2) { TV.text(rows[i][0], 740, y + 26, 18, '#ddd', 'center'); TV.text('◀  ' + rows[i][1] + '  ▶', 740, y + 62, 28, f ? '#ffd21f' : '#fff', 'center'); }
+      else TV.text('START', 740, y + 54, 38, f ? '#43c463' : '#fff', 'center');
+    }
+    TV.text('Up/Down + Left/Right, OK', 740, 470, 16, '#fff', 'center');
+    if (best) TV.text('Best score vs computer: ' + best, 740, 495, 16, '#ffd21f', 'center');
+  }
+  function draw() {
+    var g = c.createLinearGradient(0, 0, 0, H);
+    g.addColorStop(0, '#1d2b3a'); g.addColorStop(1, '#0e1620'); c.fillStyle = g; c.fillRect(0, 0, W, H);
+    board(); drawPlay();
+    if (mode === 'menu') menu(); else panel();
+    if (mode === 'end') { c.fillStyle = 'rgba(0,0,0,0.65)'; c.fillRect(X0, MY - 70, S, 140); TV.text(endTxt, MX, MY - 20, endTxt.length > 26 ? 28 : 36, '#ffd21f', 'center'); TV.text('OK: play again   Back: menu', MX, MY + 38, 20, '#fff', 'center'); }
+  }
+  setup(); TV.loop(update, draw);
+})();
+</script>
+
+</body></html>

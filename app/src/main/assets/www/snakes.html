@@ -1,0 +1,351 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Snakes &amp; Stairs</title>
+<style>
+  html,body{margin:0;height:100%;background:#0b1030;overflow:hidden;font-family:Arial,Helvetica,sans-serif;touch-action:none;-webkit-user-select:none;user-select:none}
+  #wrap{position:relative;width:100%;height:100%;display:-webkit-flex;display:flex;-webkit-align-items:center;align-items:center;-webkit-justify-content:center;justify-content:center}
+  canvas{display:block;background:#0b1030}
+  #toast{position:absolute;left:0;right:0;bottom:3%;text-align:center;color:#cfd6ff;font-size:18px;text-shadow:0 1px 3px #000;pointer-events:none;opacity:0;-webkit-transition:opacity .4s;transition:opacity .4s}
+  #pad{position:absolute;left:0;right:0;bottom:0;display:none;padding:12px;box-sizing:border-box;pointer-events:none;-webkit-justify-content:space-between;justify-content:space-between;-webkit-align-items:flex-end;align-items:flex-end}
+  .touch #pad{display:-webkit-flex;display:flex}
+  .pb{pointer-events:auto;width:68px;height:68px;border-radius:50%;background:rgba(255,255,255,.2);border:2px solid rgba(255,255,255,.45);color:#fff;font-size:24px;line-height:64px;text-align:center;margin:4px;display:inline-block;-webkit-tap-highlight-color:transparent}
+  .pb.on{background:rgba(255,255,255,.5)}
+  #exit{position:absolute;right:8px;top:6px;color:#fff;background:rgba(0,0,0,.35);border-radius:6px;padding:6px 10px;font-size:15px;display:none}
+  .touch #exit{display:block}
+</style></head>
+<body><div id="wrap">
+  <canvas id="c" width="960" height="540"></canvas>
+  <div id="toast"></div>
+  <div id="exit">Menu</div>
+  <div id="pad"><div><span class="pb" data-k="left">&#9664;</span><span class="pb" data-k="right">&#9654;</span></div>
+  <div><span class="pb" data-k="up">&#9650;</span><span class="pb" data-k="down">&#9660;</span><span class="pb" data-k="ok">OK</span><span class="pb" id="vw" data-k="view" style="display:none">2D/3D</span></div></div>
+</div>
+<script>
+'use strict';
+/* ---------- TV: input, loop, audio, helpers ---------- */
+var TV = (function () {
+  var T = {}, cv = document.getElementById('c'), handlers = [], held = {}, actx = null, muted = false;
+  T.cv = cv; T.ctx = cv.getContext('2d'); T.W = cv.width; T.H = cv.height; T.held = held; T.hint = "OK: roll the dice. Climb the stairs, slide down the snakes, reach 100 first! A 6 gives another turn. Back: menu.";
+
+  /* Turn any key (TV remote, keyboard, game pad app) into: left right up down ok back start */
+  function norm(e) {
+    var k = e.key, c = e.keyCode || e.which;
+    if (k === 'ArrowLeft' || c === 37 || c === 21 || k === 'a' || k === 'A') return 'left';
+    if (k === 'ArrowRight' || c === 39 || c === 22 || k === 'd' || k === 'D') return 'right';
+    if (k === 'ArrowUp' || c === 38 || c === 19 || k === 'w' || k === 'W') return 'up';
+    if (k === 'ArrowDown' || c === 40 || c === 20 || k === 's' || k === 'S') return 'down';
+    if (k === 'Enter' || c === 13 || c === 23 || k === ' ' || c === 32 || k === 'Select' || c === 96 || k === 'z' || k === 'Z') return 'ok';
+    if (k === 'Escape' || c === 27 || c === 8 || c === 4 || c === 461 || c === 10009 || c === 10182 || c === 97 || k === 'GoBack' || k === 'BrowserBack') return 'back';
+    if (k === '1' || c === 403 || k === 'q' || k === 'Q') return 'k1';
+    if (k === '2' || c === 405) return 'k2';
+    if (k === '3' || c === 404 || k === 'e' || k === 'E') return 'k3';
+    if (k === '4' || c === 406 || k === 'h' || k === 'H') return 'k4';
+    if (k === 'v' || k === 'V') return 'view';
+    if (k === 'p' || k === 'P' || c === 80 || c === 108 || c === 415 || c === 179) return 'start';
+    return '';
+  }
+  function fire(type, key, rep) {
+    if (type === 'down') { if (!rep) held[key] = true; } else held[key] = false;
+    for (var i = 0; i < handlers.length; i++) { try { handlers[i](type, key, !!rep); } catch (err) { if (window.console) console.error(err); } }
+  }
+  T.on = function (fn) { handlers.push(fn); };
+  T.fire = fire;
+  /* Absolute pen from the phone's Pen Pad: x,y in canvas pixels, down = pen touching, f = pressure 0..1 */
+  var penFns = []; T.penAware = false;
+  T.onPen = function (fn) { T.penAware = true; penFns.push(fn); };
+  T.firePen = function (nx, ny, isDown, f) {
+    var e = { x: Math.max(0, Math.min(1, nx)) * T.W, y: Math.max(0, Math.min(1, ny)) * T.H, down: !!isDown, f: f || 0 };
+    for (var i = 0; i < penFns.length; i++) { try { penFns[i](e); } catch (err) { if (window.console) console.error(err); } }
+  };
+  window.addEventListener('keydown', function (e) {
+    var k = norm(e); if (!k) return;
+    e.preventDefault(); fire('down', k, e.repeat);
+  }, false);
+  window.addEventListener('keyup', function (e) {
+    var k = norm(e); if (!k) return;
+    e.preventDefault(); fire('up', k, false);
+  }, false);
+
+  /* Touch pad for phones and tablets */
+  window.addEventListener('touchstart', function () { document.documentElement.className = 'touch'; T.fit(); }, false);
+  var btns = document.querySelectorAll('.pb');
+  for (var i = 0; i < btns.length; i++) (function (b) {
+    var k = b.getAttribute('data-k');
+    function on(e) { e.preventDefault(); b.className = 'pb on'; fire('down', k, false); }
+    function off(e) { e.preventDefault(); b.className = 'pb'; fire('up', k, false); }
+    b.addEventListener('touchstart', on, false); b.addEventListener('touchend', off, false); b.addEventListener('touchcancel', off, false);
+    b.addEventListener('mousedown', on, false); b.addEventListener('mouseup', off, false); b.addEventListener('mouseleave', off, false);
+  })(btns[i]);
+  document.getElementById('exit').addEventListener('click', function () { T.exit(); }, false);
+
+  T.exit = function () { window.location.href = 'index.html'; };
+
+  /* Scale the 960x540 canvas to fit the screen */
+  T.fit = function () {
+    var r = Math.min(window.innerWidth / T.W, window.innerHeight / T.H);
+    cv.style.width = Math.floor(T.W * r) + 'px'; cv.style.height = Math.floor(T.H * r) + 'px';
+  };
+  window.addEventListener('resize', T.fit, false); T.fit();
+
+
+  /* 2D / 3D view: ?v=2d or ?v=3d, remembered, default 3d. Press V (or the 2D/3D pad button) to switch. */
+  T.view = function () {
+    var m = /[?&]v=(2d|3d)/.exec(window.location.search);
+    if (m) return m[1];
+    return T.store.get('view', '3d') === '2d' ? '2d' : '3d';
+  };
+  T.dual = false;
+  T.pick = function (d2, d3) {
+    T.dual = true; var vw = document.getElementById('vw'); if (vw) vw.style.display = '';
+    return function () { if (T.view() === '2d') d2(); else d3(); };
+  };
+  T.on(function (type, key) {
+    if (type !== 'down' || key !== 'view' || !T.dual) return;
+    var n = T.view() === '2d' ? '3d' : '2d'; T.store.set('view', n);
+    if (window.history && history.replaceState) { try { history.replaceState(null, '', window.location.pathname); } catch (e) { /* ignore */ } }
+    T.toast('View: ' + n.toUpperCase(), 1500);
+  });
+
+  T.loop = function (update, draw) {
+    var last = 0;
+    function frame(now) {
+      if (!last) last = now;
+      var dt = Math.min(0.05, Math.max(0, (now - last) / 1000)); last = now;
+      update(dt); draw();
+      window.requestAnimationFrame(frame);
+    }
+    window.requestAnimationFrame(frame);
+  };
+
+  T.toast = function (msg, ms) {
+    var el = document.getElementById('toast'); el.textContent = msg; el.style.opacity = 1;
+    clearTimeout(T._tt); T._tt = setTimeout(function () { el.style.opacity = 0; }, ms || 4000);
+  };
+
+  T.store = {
+    get: function (k, d) { try { var v = window.localStorage.getItem('tvarcade_' + k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } },
+    set: function (k, v) { try { window.localStorage.setItem('tvarcade_' + k, JSON.stringify(v)); } catch (e) { /* ignore */ } }
+  };
+
+  T.ac = function () { try { if (!actx) actx = new (window.AudioContext || window.webkitAudioContext)(); return actx; } catch (e) { return null; } };
+  T.setMuted = function (m) { muted = !!m; };
+  T.isMuted = function () { return muted; };
+  T.beep = function (freq, dur, type, vol, slide) {
+    if (muted) return;
+    try {
+      if (!actx) actx = new (window.AudioContext || window.webkitAudioContext)();
+      var t = actx.currentTime, o = actx.createOscillator(), g = actx.createGain();
+      o.type = type || 'square'; o.frequency.setValueAtTime(freq, t);
+      if (slide) o.frequency.linearRampToValueAtTime(slide, t + dur);
+      g.gain.setValueAtTime(vol || 0.1, t); g.gain.linearRampToValueAtTime(0, t + dur);
+      o.connect(g); g.connect(actx.destination); o.start(t); o.stop(t + dur);
+    } catch (e) { /* no audio */ }
+  };
+
+  /* Text with a dark outline so it reads on any background */
+  T.text = function (s, x, y, size, color, align) {
+    var c = T.ctx; c.font = 'bold ' + size + 'px Arial, Helvetica, sans-serif'; c.textAlign = align || 'center'; c.textBaseline = 'middle';
+    c.lineWidth = Math.max(3, size / 6); c.strokeStyle = 'rgba(8,12,40,.85)'; c.lineJoin = 'round'; c.strokeText(s, x, y);
+    c.fillStyle = color || '#fff'; c.fillText(s, x, y);
+  };
+  T.panel = function (title, lines, accent) {
+    var c = T.ctx; c.fillStyle = 'rgba(8,12,40,.72)'; c.fillRect(0, 0, T.W, T.H);
+    T.text(title, T.W / 2, T.H * 0.30, 64, accent || '#ffd21f');
+    for (var i = 0; i < lines.length; i++) T.text(lines[i], T.W / 2, T.H * 0.46 + i * 38, 26, '#dfe5ff');
+  };
+  T.rnd = function (a, b) { return a + Math.random() * (b - a); };
+  T.clamp = function (v, a, b) { return Math.max(a, Math.min(b, v)); };
+
+  window.setTimeout(function () { T.toast(T.hint, 6000); }, 600);
+  return T;
+})();
+</script>
+<script>
+(function () {
+  var c = TV.ctx, W = TV.W, H = TV.H, TAU = Math.PI * 2;
+  var BX = 44, BY = 30, C = 48;
+  var STAIRS = { 4: 14, 9: 31, 20: 38, 28: 84, 40: 59, 51: 67, 63: 81, 71: 91 };
+  var SNAKES = { 17: 7, 54: 34, 62: 19, 64: 60, 87: 24, 93: 73, 95: 75, 99: 78 };
+  var SCOL = ['#e53935', '#8e24aa', '#00897b', '#fb8c00', '#3949ab', '#6d4c41', '#d81b60', '#43a047'];
+  var PCOL = ['#e53935', '#1e88e5', '#43a047', '#fdd835'], PNAME = ['Red', 'Blue', 'Green', 'Yellow'];
+  var cfg = TV.store.get('snk_cfg', { n: 2, cp: 1 }); if (!cfg || typeof cfg.n !== 'number' || cfg.n < 1 || cfg.n > 4) cfg = { n: 2, cp: 1 };
+  if (cfg.cp < 0 || cfg.cp > cfg.n) cfg.cp = Math.min(cfg.cp, cfg.n);
+  var mode = 'menu', row = 0, players = [], cur = 0, phase = 'wait', t = 0, die = 1, rollT = 0, dieShow = 1, steps = [], stepT = 0, slide = null, msg = '', msgT = 0, winner = -1, sixes = 0, parts = [], aiT = 0, pend = 0;
+
+  function cellXY(p) {
+    if (p <= 0) return [BX - 20, BY + 9 * C + C / 2];
+    var r = Math.floor((p - 1) / 10), cc = (p - 1) % 10; if (r % 2) cc = 9 - cc;
+    return [BX + cc * C + C / 2, BY + (9 - r) * C + C / 2];
+  }
+  function start() {
+    var i; players = []; for (i = 0; i < cfg.n; i++) players.push({ pos: 0, comp: i >= cfg.n - cfg.cp, x: 0, y: 0 });
+    cur = 0; phase = 'wait'; winner = -1; sixes = 0; msg = ''; msgT = 0; mode = 'play'; slide = null; steps = []; parts = [];
+    for (i = 0; i < players.length; i++) { var q = cellXY(0); players[i].x = q[0]; players[i].y = q[1]; }
+    TV.store.set('snk_cfg', cfg); beginTurn();
+  }
+  function beginTurn() { phase = 'wait'; aiT = 1.0; }
+  function roll() {
+    if (phase !== 'wait') return;
+    phase = 'roll'; rollT = 0.9; die = 1 + Math.floor(Math.random() * 6); TV.beep(300, 0.05, 'square', 0.06);
+  }
+  function say(s, d) { msg = s; msgT = d || 1.6; }
+  function afterRoll() {
+    var p = players[cur], n = p.pos + die, i;
+    steps = [];
+    if (n > 100) { say('Need exactly ' + (100 - p.pos) + ' to finish', 1.6); endTurn(false); return; }
+    for (i = p.pos + 1; i <= n; i++) steps.push(i);
+    phase = 'move'; stepT = 0;
+  }
+  function arrived() {
+    var p = players[cur], pos = p.pos;
+    if (pos === 100) { winner = cur; mode = 'end'; for (var i = 0; i < 6; i++) (function (k) { setTimeout(function () { TV.beep(523 + k * 110, 0.2, 'triangle', 0.1); }, k * 140); })(i); confetti(); return; }
+    if (STAIRS[pos]) { slide = { from: pos, to: STAIRS[pos], u: 0, up: true }; phase = 'slide'; say('Stairs! Up to ' + STAIRS[pos], 1.5); TV.beep(500, 0.1, 'triangle', 0.1); setTimeout(function () { TV.beep(700, 0.1, 'triangle', 0.1); }, 110); setTimeout(function () { TV.beep(950, 0.15, 'triangle', 0.1); }, 220); return; }
+    if (SNAKES[pos]) { slide = { from: pos, to: SNAKES[pos], u: 0, up: false }; phase = 'slide'; say('Snake! Down to ' + SNAKES[pos], 1.5); TV.beep(400, 0.5, 'sawtooth', 0.09, -320); return; }
+    endTurn(true);
+  }
+  function endTurn(moved) {
+    if (die === 6 && moved && sixes < 2) { sixes++; say('A six! Roll again', 1.2); phase = 'wait'; aiT = 0.9; return; }
+    sixes = 0; cur = (cur + 1) % players.length; beginTurn();
+  }
+  function confetti() { var i; for (i = 0; i < 80; i++) parts.push({ x: W / 2, y: 200, vx: (Math.random() - 0.5) * 600, vy: -Math.random() * 500, life: 2.5, col: ['#ff5a8a', '#ffd21f', '#4aa3ff', '#43c463'][i % 4] }); }
+
+  TV.on(function (type, key) {
+    if (type !== 'down') return;
+    if (mode === 'menu') {
+      if (key === 'back') { TV.exit(); return; }
+      if (key === 'up') row = (row + 2) % 3; else if (key === 'down') row = (row + 1) % 3;
+      else if (key === 'left' || key === 'right') {
+        var d = key === 'left' ? -1 : 1;
+        if (row === 0) { cfg.n = Math.max(1, Math.min(4, cfg.n + d)); if (cfg.n === 1) cfg.cp = 1; } else if (row === 1) cfg.cp = Math.max(0, Math.min(cfg.n === 1 ? 1 : cfg.n, cfg.cp + d));
+        if (cfg.n === 1 && cfg.cp === 0) cfg.cp = 1; if (cfg.cp > cfg.n) cfg.cp = cfg.n; TV.beep(500, 0.05, 'triangle', 0.07);
+      } else if (key === 'ok') { if (row === 2) start(); else row++; }
+      return;
+    }
+    if (mode === 'end') { if (key === 'ok') start(); else if (key === 'back') mode = 'menu'; return; }
+    if (key === 'back') { mode = 'menu'; return; }
+    if (key === 'ok' && phase === 'wait' && !players[cur].comp) roll();
+  });
+
+  function update(dt) {
+    var i, p;
+    t += dt; if (msgT > 0) msgT -= dt;
+    for (i = parts.length - 1; i >= 0; i--) { parts[i].life -= dt; parts[i].x += parts[i].vx * dt; parts[i].y += parts[i].vy * dt; parts[i].vy += 500 * dt; if (parts[i].life <= 0) parts.splice(i, 1); }
+    if (mode !== 'play') return;
+    p = players[cur];
+    if (phase === 'wait' && p.comp) { aiT -= dt; if (aiT <= 0) roll(); }
+    else if (phase === 'roll') { rollT -= dt; dieShow = 1 + Math.floor(t * 18 + Math.random() * 3) % 6; if (Math.floor(rollT * 14) !== Math.floor((rollT + dt) * 14)) TV.beep(200 + Math.random() * 200, 0.03, 'square', 0.04); if (rollT <= 0) { dieShow = die; TV.beep(600, 0.1, 'triangle', 0.1); phase = 'show'; stepT = 0.5; } }
+    else if (phase === 'show') { stepT -= dt; if (stepT <= 0) afterRoll(); }
+    else if (phase === 'move') {
+      stepT -= dt;
+      if (stepT <= 0) {
+        if (!steps.length) { arrived(); return; }
+        p.pos = steps.shift(); stepT = 0.22; TV.beep(420 + (p.pos % 5) * 40, 0.05, 'triangle', 0.07); if (!steps.length) stepT = 0.35;
+        if (!steps.length) { var q0 = cellXY(p.pos); p.x = q0[0]; p.y = q0[1]; }
+      }
+      var q = cellXY(p.pos); p.x += (q[0] - p.x) * Math.min(1, dt * 18); p.y += (q[1] - p.y) * Math.min(1, dt * 18);
+      if (!steps.length && stepT <= 0.001) { }
+    } else if (phase === 'slide') {
+      slide.u += dt / 0.9; var a = cellXY(slide.from), b = cellXY(slide.to), u = Math.min(1, slide.u), e = u * u * (3 - 2 * u);
+      p.x = a[0] + (b[0] - a[0]) * e; p.y = a[1] + (b[1] - a[1]) * e + (slide.up ? 0 : Math.sin(e * Math.PI * 4) * 8);
+      if (u >= 1) { p.pos = slide.to; slide = null; var q2 = cellXY(p.pos); p.x = q2[0]; p.y = q2[1]; endTurn(true); }
+    } else if (phase === 'wait' || phase === 'show') { }
+    if (phase === 'wait') { var qq = cellXY(p.pos); p.x += (qq[0] - p.x) * Math.min(1, dt * 12); p.y += (qq[1] - p.y) * Math.min(1, dt * 12); }
+  }
+
+  /* ------------------------------------------------------------ drawing */
+  function drawStair(a, b) {
+    var A = cellXY(a), B = cellXY(b), dx = B[0] - A[0], dy = B[1] - A[1], L = Math.sqrt(dx * dx + dy * dy), nx = -dy / L, ny = dx / L, k, n = Math.floor(L / 13);
+    c.lineCap = 'round'; c.strokeStyle = '#7a4a1e'; c.lineWidth = 5;
+    for (k = -1; k <= 1; k += 2) { c.beginPath(); c.moveTo(A[0] + nx * 7 * k, A[1] + ny * 7 * k); c.lineTo(B[0] + nx * 7 * k, B[1] + ny * 7 * k); c.stroke(); }
+    c.strokeStyle = '#c28a4a'; c.lineWidth = 4;
+    for (k = 1; k < n; k++) { var u = k / n; c.beginPath(); c.moveTo(A[0] + dx * u + nx * 7, A[1] + dy * u + ny * 7); c.lineTo(A[0] + dx * u - nx * 7, A[1] + dy * u - ny * 7); c.stroke(); }
+    c.lineCap = 'butt';
+  }
+  function drawSnake(a, b, col) {
+    var A = cellXY(a), B = cellXY(b), dx = B[0] - A[0], dy = B[1] - A[1], L = Math.sqrt(dx * dx + dy * dy), nx = -dy / L, ny = dx / L, k, n = 28, pts = [], u, w;
+    for (k = 0; k <= n; k++) { u = k / n; w = Math.sin(u * Math.PI * 4) * 11 * Math.min(1, u * 5) * (1 - u * 0.3); pts.push([A[0] + dx * u + nx * w, A[1] + dy * u + ny * w]); }
+    c.lineCap = 'round'; c.lineJoin = 'round';
+    for (k = 0; k < n; k++) { c.strokeStyle = col; c.lineWidth = 12 - k * 0.28; c.beginPath(); c.moveTo(pts[k][0], pts[k][1]); c.lineTo(pts[k + 1][0], pts[k + 1][1]); c.stroke(); if (k % 3 === 0) { c.strokeStyle = 'rgba(255,255,255,0.45)'; c.lineWidth = Math.max(2, 6 - k * 0.2); c.beginPath(); c.moveTo(pts[k][0], pts[k][1]); c.lineTo(pts[k + 1][0], pts[k + 1][1]); c.stroke(); } }
+    c.fillStyle = col; c.beginPath(); c.arc(A[0], A[1], 11, 0, TAU); c.fill(); c.strokeStyle = 'rgba(0,0,0,0.4)'; c.lineWidth = 2; c.stroke();
+    var ang = Math.atan2(pts[1][1] - pts[0][1], pts[1][0] - pts[0][0]) + Math.PI, ex = Math.cos(ang), ey = Math.sin(ang);
+    c.strokeStyle = '#e53935'; c.lineWidth = 2; c.beginPath(); c.moveTo(A[0] + ex * 10, A[1] + ey * 10); c.lineTo(A[0] + ex * 19, A[1] + ey * 19); c.stroke();
+    c.fillStyle = '#fff'; c.beginPath(); c.arc(A[0] - ey * 5 + ex * 3, A[1] + ex * 5 + ey * 3, 3.2, 0, TAU); c.arc(A[0] + ey * 5 + ex * 3, A[1] - ex * 5 + ey * 3, 3.2, 0, TAU); c.fill();
+    c.fillStyle = '#111'; c.beginPath(); c.arc(A[0] - ey * 5 + ex * 4, A[1] + ex * 5 + ey * 4, 1.6, 0, TAU); c.arc(A[0] + ey * 5 + ex * 4, A[1] - ex * 5 + ey * 4, 1.6, 0, TAU); c.fill();
+    c.lineCap = 'butt';
+  }
+  function board() {
+    var i, p, q, r, k = 0, cols = ['#fff3c4', '#ffd9a8', '#d7f0c4', '#c8e6ff'], xy;
+    c.fillStyle = '#5a3a1c'; c.fillRect(BX - 10, BY - 10, C * 10 + 20, C * 10 + 20);
+    for (p = 1; p <= 100; p++) {
+      xy = cellXY(p); r = Math.floor((p - 1) / 10); var cc = (p - 1) % 10;
+      c.fillStyle = (r + cc) % 2 ? '#ffe9a8' : '#ffc78a'; if (p === 100) c.fillStyle = '#ffd21f';
+      c.fillRect(xy[0] - C / 2, xy[1] - C / 2, C, C); c.strokeStyle = 'rgba(0,0,0,0.12)'; c.lineWidth = 1; c.strokeRect(xy[0] - C / 2, xy[1] - C / 2, C, C);
+      c.font = 'bold 12px sans-serif'; c.fillStyle = 'rgba(80,40,0,0.75)'; c.textAlign = 'left'; c.textBaseline = 'top'; c.fillText(String(p), xy[0] - C / 2 + 3, xy[1] - C / 2 + 2);
+    }
+    TV.text('HOME', BX + C / 2, BY + C * 0.72, 12, '#7a3b00', 'center');
+    for (q in STAIRS) drawStair(+q, STAIRS[q]);
+    k = 0; for (q in SNAKES) { drawSnake(+q, SNAKES[q], SCOL[k % SCOL.length]); k++; }
+  }
+  function token(p, i, x, y, big) {
+    var r = big ? 14 : 12;
+    c.fillStyle = 'rgba(0,0,0,0.3)'; c.beginPath(); c.ellipse(x + 2, y + 9, r * 0.9, r * 0.4, 0, 0, TAU); c.fill();
+    c.fillStyle = PCOL[i]; c.beginPath(); c.arc(x, y, r, 0, TAU); c.fill(); c.strokeStyle = '#fff'; c.lineWidth = 2.5; c.stroke();
+    c.fillStyle = 'rgba(255,255,255,0.5)'; c.beginPath(); c.arc(x - r * 0.3, y - r * 0.35, r * 0.28, 0, TAU); c.fill();
+    if (p.comp) { c.fillStyle = '#222'; c.fillRect(x - 4, y - 1, 8, 6); c.fillRect(x - 1, y - 5, 2, 4); }
+  }
+  function dieFace(x, y, s, v, hl) {
+    var pips = { 1: [[0, 0]], 2: [[-1, -1], [1, 1]], 3: [[-1, -1], [0, 0], [1, 1]], 4: [[-1, -1], [1, -1], [-1, 1], [1, 1]], 5: [[-1, -1], [1, -1], [0, 0], [-1, 1], [1, 1]], 6: [[-1, -1], [1, -1], [-1, 0], [1, 0], [-1, 1], [1, 1]] }, i, q = pips[v];
+    c.save(); c.translate(x, y); if (phase === 'roll') c.rotate(Math.sin(t * 30) * 0.3);
+    c.fillStyle = 'rgba(0,0,0,0.3)'; c.fillRect(-s / 2 + 4, -s / 2 + 5, s, s); c.fillStyle = '#fff'; c.strokeStyle = hl ? '#ffd21f' : '#555'; c.lineWidth = 4; c.fillRect(-s / 2, -s / 2, s, s); c.strokeRect(-s / 2, -s / 2, s, s);
+    c.fillStyle = '#222'; for (i = 0; i < q.length; i++) { c.beginPath(); c.arc(q[i][0] * s * 0.27, q[i][1] * s * 0.27, s * 0.09, 0, TAU); c.fill(); }
+    c.restore();
+  }
+  function panel() {
+    var x = 560, i, p, y;
+    c.fillStyle = 'rgba(0,0,0,0.4)'; c.fillRect(x - 12, 20, 392, 500);
+    TV.text('Snakes & Stairs', x + 184, 56, 34, '#ffd21f', 'center');
+    for (i = 0; i < players.length; i++) {
+      p = players[i]; y = 90 + i * 52; c.fillStyle = i === cur && mode === 'play' ? 'rgba(255,210,31,0.3)' : 'rgba(255,255,255,0.1)'; c.fillRect(x, y, 368, 46);
+      token(p, i, x + 26, y + 23, false);
+      TV.text(PNAME[i] + (p.comp ? ' (computer)' : cfg.n === 1 ? ' (you)' : ''), x + 52, y + 16, 20, '#fff', 'left'); TV.text(p.pos === 0 ? 'Not started' : 'Square ' + p.pos, x + 52, y + 37, 16, '#ffd21f', 'left');
+    }
+    dieFace(x + 100, 370, 84, dieShow, phase === 'wait' && mode === 'play' && !players[cur].comp);
+    var who = players[cur];
+    TV.text(mode === 'end' ? PNAME[winner] + ' wins!' : PNAME[cur] + (who.comp ? "'s turn" : cfg.n === 1 ? ': your turn' : ': your turn'), x + 270, 340, 24, PCOL[cur], 'center');
+    TV.text(mode === 'play' && phase === 'wait' && !who.comp ? 'Press OK to roll!' : phase === 'roll' ? 'Rolling...' : who.comp && phase === 'wait' ? 'Computer thinking...' : '', x + 270, 380, 22, '#fff', 'center');
+    if (msgT > 0 && msg) TV.text(msg, x + 184, 450, msg.length > 26 ? 18 : 22, '#ffd21f', 'center');
+    TV.text('A 6 gives another turn', x + 184, 495, 16, '#ddd', 'center');
+  }
+  function menu() {
+    var rows = [['Players', String(cfg.n)], ['Computer players', String(cfg.cp)]], i, y, f;
+    c.fillStyle = 'rgba(0,0,0,0.45)'; c.fillRect(548, 20, 392, 500); TV.text('Snakes & Stairs', 744, 66, 38, '#ffd21f', 'center');
+    for (i = 0; i < 3; i++) {
+      y = 110 + i * 100; f = i === row; c.fillStyle = f ? 'rgba(255,210,31,0.3)' : 'rgba(255,255,255,0.1)'; c.fillRect(570, y, 348, 84);
+      if (i < 2) { TV.text(rows[i][0], 744, y + 24, 18, '#ddd', 'center'); TV.text('◀  ' + rows[i][1] + '  ▶', 744, y + 62, 32, f ? '#ffd21f' : '#fff', 'center'); }
+      else TV.text('START', 744, y + 52, 38, f ? '#43c463' : '#fff', 'center');
+    }
+    TV.text('Roll the dice with OK. Stairs lift you up,', 744, 430, 17, '#fff', 'center'); TV.text('snakes slide you down. Reach 100 exactly!', 744, 454, 17, '#fff', 'center');
+    TV.text(cfg.n === 1 ? 'You play against the computer.' : (cfg.n - cfg.cp) + ' human, ' + cfg.cp + ' computer', 744, 490, 17, '#ffd21f', 'center');
+  }
+  function draw() {
+    var i, g = c.createLinearGradient(0, 0, 0, H), p, groups = {}, k, key, q;
+    g.addColorStop(0, '#2a6f4a'); g.addColorStop(1, '#16402b'); c.fillStyle = g; c.fillRect(0, 0, W, H);
+    board();
+    if (players.length) {
+      for (i = 0; i < players.length; i++) { p = players[i]; key = p.pos; if (!groups[key]) groups[key] = []; groups[key].push(i); }
+      for (i = 0; i < players.length; i++) {
+        p = players[i]; var grp = groups[p.pos] || [i], idx = grp.indexOf(i), off = grp.length > 1 ? [[-9, -7], [9, -7], [-9, 8], [9, 8]][idx % 4] : [0, 0];
+        if (i === cur && (phase === 'move' || phase === 'slide')) continue; token(p, i, p.x + off[0], p.y + off[1] - (i === cur && phase === 'wait' ? Math.abs(Math.sin(t * 5)) * 4 : 0), false);
+      }
+      if (phase === 'move' || phase === 'slide') token(players[cur], cur, players[cur].x, players[cur].y - (phase === 'move' ? Math.abs(Math.sin(t * 20)) * 6 : 0), true);
+    }
+    if (mode === 'menu') menu(); else panel();
+    for (i = 0; i < parts.length; i++) { c.globalAlpha = Math.max(0, Math.min(1, parts[i].life)); c.fillStyle = parts[i].col; c.fillRect(parts[i].x, parts[i].y, 6, 6); } c.globalAlpha = 1;
+    if (mode === 'end') { c.fillStyle = 'rgba(0,0,0,0.6)'; c.fillRect(BX, BY + 170, C * 10, 140); TV.text(PNAME[winner] + ' wins!', BX + C * 5, BY + 225, 52, PCOL[winner], 'center'); TV.text('OK: play again   Back: menu', BX + C * 5, BY + 280, 22, '#fff', 'center'); }
+  }
+  TV.loop(update, draw);
+})();
+</script>
+
+</body></html>

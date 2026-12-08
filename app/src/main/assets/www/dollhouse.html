@@ -1,0 +1,387 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Dream Dollhouse</title>
+<style>
+  html,body{margin:0;height:100%;background:#0b1030;overflow:hidden;font-family:Arial,Helvetica,sans-serif;touch-action:none;-webkit-user-select:none;user-select:none}
+  #wrap{position:relative;width:100%;height:100%;display:-webkit-flex;display:flex;-webkit-align-items:center;align-items:center;-webkit-justify-content:center;justify-content:center}
+  canvas{display:block;background:#0b1030}
+  #toast{position:absolute;left:0;right:0;bottom:3%;text-align:center;color:#cfd6ff;font-size:18px;text-shadow:0 1px 3px #000;pointer-events:none;opacity:0;-webkit-transition:opacity .4s;transition:opacity .4s}
+  #pad{position:absolute;left:0;right:0;bottom:0;display:none;padding:12px;box-sizing:border-box;pointer-events:none;-webkit-justify-content:space-between;justify-content:space-between;-webkit-align-items:flex-end;align-items:flex-end}
+  .touch #pad{display:-webkit-flex;display:flex}
+  .pb{pointer-events:auto;width:68px;height:68px;border-radius:50%;background:rgba(255,255,255,.2);border:2px solid rgba(255,255,255,.45);color:#fff;font-size:24px;line-height:64px;text-align:center;margin:4px;display:inline-block;-webkit-tap-highlight-color:transparent}
+  .pb.on{background:rgba(255,255,255,.5)}
+  #exit{position:absolute;right:8px;top:6px;color:#fff;background:rgba(0,0,0,.35);border-radius:6px;padding:6px 10px;font-size:15px;display:none}
+  .touch #exit{display:block}
+</style></head>
+<body><div id="wrap">
+  <canvas id="c" width="960" height="540"></canvas>
+  <div id="toast"></div>
+  <div id="exit">Menu</div>
+  <div id="pad"><div><span class="pb" data-k="left">&#9664;</span><span class="pb" data-k="right">&#9654;</span></div>
+  <div><span class="pb" data-k="up">&#9650;</span><span class="pb" data-k="down">&#9660;</span><span class="pb" data-k="ok">OK</span><span class="pb" id="vw" data-k="view" style="display:none">2D/3D</span></div></div>
+</div>
+<script>
+'use strict';
+/* ---------- TV: input, loop, audio, helpers ---------- */
+var TV = (function () {
+  var T = {}, cv = document.getElementById('c'), handlers = [], held = {}, actx = null, muted = false;
+  T.cv = cv; T.ctx = cv.getContext('2d'); T.W = cv.width; T.H = cv.height; T.held = held; T.hint = "House: arrows pick a room, OK enter. Decorate: OK place, 1 catalogue, 2 wall, 3 floor, 4 delete, P play. Play: arrows walk, OK use.";
+
+  /* Turn any key (TV remote, keyboard, game pad app) into: left right up down ok back start */
+  function norm(e) {
+    var k = e.key, c = e.keyCode || e.which;
+    if (k === 'ArrowLeft' || c === 37 || c === 21 || k === 'a' || k === 'A') return 'left';
+    if (k === 'ArrowRight' || c === 39 || c === 22 || k === 'd' || k === 'D') return 'right';
+    if (k === 'ArrowUp' || c === 38 || c === 19 || k === 'w' || k === 'W') return 'up';
+    if (k === 'ArrowDown' || c === 40 || c === 20 || k === 's' || k === 'S') return 'down';
+    if (k === 'Enter' || c === 13 || c === 23 || k === ' ' || c === 32 || k === 'Select' || c === 96 || k === 'z' || k === 'Z') return 'ok';
+    if (k === 'Escape' || c === 27 || c === 8 || c === 4 || c === 461 || c === 10009 || c === 10182 || c === 97 || k === 'GoBack' || k === 'BrowserBack') return 'back';
+    if (k === '1' || c === 403 || k === 'q' || k === 'Q') return 'k1';
+    if (k === '2' || c === 405) return 'k2';
+    if (k === '3' || c === 404 || k === 'e' || k === 'E') return 'k3';
+    if (k === '4' || c === 406 || k === 'h' || k === 'H') return 'k4';
+    if (k === 'v' || k === 'V') return 'view';
+    if (k === 'p' || k === 'P' || c === 80 || c === 108 || c === 415 || c === 179) return 'start';
+    return '';
+  }
+  function fire(type, key, rep) {
+    if (type === 'down') { if (!rep) held[key] = true; } else held[key] = false;
+    for (var i = 0; i < handlers.length; i++) { try { handlers[i](type, key, !!rep); } catch (err) { if (window.console) console.error(err); } }
+  }
+  T.on = function (fn) { handlers.push(fn); };
+  T.fire = fire;
+  /* Absolute pen from the phone's Pen Pad: x,y in canvas pixels, down = pen touching, f = pressure 0..1 */
+  var penFns = []; T.penAware = false;
+  T.onPen = function (fn) { T.penAware = true; penFns.push(fn); };
+  T.firePen = function (nx, ny, isDown, f) {
+    var e = { x: Math.max(0, Math.min(1, nx)) * T.W, y: Math.max(0, Math.min(1, ny)) * T.H, down: !!isDown, f: f || 0 };
+    for (var i = 0; i < penFns.length; i++) { try { penFns[i](e); } catch (err) { if (window.console) console.error(err); } }
+  };
+  window.addEventListener('keydown', function (e) {
+    var k = norm(e); if (!k) return;
+    e.preventDefault(); fire('down', k, e.repeat);
+  }, false);
+  window.addEventListener('keyup', function (e) {
+    var k = norm(e); if (!k) return;
+    e.preventDefault(); fire('up', k, false);
+  }, false);
+
+  /* Touch pad for phones and tablets */
+  window.addEventListener('touchstart', function () { document.documentElement.className = 'touch'; T.fit(); }, false);
+  var btns = document.querySelectorAll('.pb');
+  for (var i = 0; i < btns.length; i++) (function (b) {
+    var k = b.getAttribute('data-k');
+    function on(e) { e.preventDefault(); b.className = 'pb on'; fire('down', k, false); }
+    function off(e) { e.preventDefault(); b.className = 'pb'; fire('up', k, false); }
+    b.addEventListener('touchstart', on, false); b.addEventListener('touchend', off, false); b.addEventListener('touchcancel', off, false);
+    b.addEventListener('mousedown', on, false); b.addEventListener('mouseup', off, false); b.addEventListener('mouseleave', off, false);
+  })(btns[i]);
+  document.getElementById('exit').addEventListener('click', function () { T.exit(); }, false);
+
+  T.exit = function () { window.location.href = 'index.html'; };
+
+  /* Scale the 960x540 canvas to fit the screen */
+  T.fit = function () {
+    var r = Math.min(window.innerWidth / T.W, window.innerHeight / T.H);
+    cv.style.width = Math.floor(T.W * r) + 'px'; cv.style.height = Math.floor(T.H * r) + 'px';
+  };
+  window.addEventListener('resize', T.fit, false); T.fit();
+
+
+  /* 2D / 3D view: ?v=2d or ?v=3d, remembered, default 3d. Press V (or the 2D/3D pad button) to switch. */
+  T.view = function () {
+    var m = /[?&]v=(2d|3d)/.exec(window.location.search);
+    if (m) return m[1];
+    return T.store.get('view', '3d') === '2d' ? '2d' : '3d';
+  };
+  T.dual = false;
+  T.pick = function (d2, d3) {
+    T.dual = true; var vw = document.getElementById('vw'); if (vw) vw.style.display = '';
+    return function () { if (T.view() === '2d') d2(); else d3(); };
+  };
+  T.on(function (type, key) {
+    if (type !== 'down' || key !== 'view' || !T.dual) return;
+    var n = T.view() === '2d' ? '3d' : '2d'; T.store.set('view', n);
+    if (window.history && history.replaceState) { try { history.replaceState(null, '', window.location.pathname); } catch (e) { /* ignore */ } }
+    T.toast('View: ' + n.toUpperCase(), 1500);
+  });
+
+  T.loop = function (update, draw) {
+    var last = 0;
+    function frame(now) {
+      if (!last) last = now;
+      var dt = Math.min(0.05, Math.max(0, (now - last) / 1000)); last = now;
+      update(dt); draw();
+      window.requestAnimationFrame(frame);
+    }
+    window.requestAnimationFrame(frame);
+  };
+
+  T.toast = function (msg, ms) {
+    var el = document.getElementById('toast'); el.textContent = msg; el.style.opacity = 1;
+    clearTimeout(T._tt); T._tt = setTimeout(function () { el.style.opacity = 0; }, ms || 4000);
+  };
+
+  T.store = {
+    get: function (k, d) { try { var v = window.localStorage.getItem('tvarcade_' + k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } },
+    set: function (k, v) { try { window.localStorage.setItem('tvarcade_' + k, JSON.stringify(v)); } catch (e) { /* ignore */ } }
+  };
+
+  T.ac = function () { try { if (!actx) actx = new (window.AudioContext || window.webkitAudioContext)(); return actx; } catch (e) { return null; } };
+  T.setMuted = function (m) { muted = !!m; };
+  T.isMuted = function () { return muted; };
+  T.beep = function (freq, dur, type, vol, slide) {
+    if (muted) return;
+    try {
+      if (!actx) actx = new (window.AudioContext || window.webkitAudioContext)();
+      var t = actx.currentTime, o = actx.createOscillator(), g = actx.createGain();
+      o.type = type || 'square'; o.frequency.setValueAtTime(freq, t);
+      if (slide) o.frequency.linearRampToValueAtTime(slide, t + dur);
+      g.gain.setValueAtTime(vol || 0.1, t); g.gain.linearRampToValueAtTime(0, t + dur);
+      o.connect(g); g.connect(actx.destination); o.start(t); o.stop(t + dur);
+    } catch (e) { /* no audio */ }
+  };
+
+  /* Text with a dark outline so it reads on any background */
+  T.text = function (s, x, y, size, color, align) {
+    var c = T.ctx; c.font = 'bold ' + size + 'px Arial, Helvetica, sans-serif'; c.textAlign = align || 'center'; c.textBaseline = 'middle';
+    c.lineWidth = Math.max(3, size / 6); c.strokeStyle = 'rgba(8,12,40,.85)'; c.lineJoin = 'round'; c.strokeText(s, x, y);
+    c.fillStyle = color || '#fff'; c.fillText(s, x, y);
+  };
+  T.panel = function (title, lines, accent) {
+    var c = T.ctx; c.fillStyle = 'rgba(8,12,40,.72)'; c.fillRect(0, 0, T.W, T.H);
+    T.text(title, T.W / 2, T.H * 0.30, 64, accent || '#ffd21f');
+    for (var i = 0; i < lines.length; i++) T.text(lines[i], T.W / 2, T.H * 0.46 + i * 38, 26, '#dfe5ff');
+  };
+  T.rnd = function (a, b) { return a + Math.random() * (b - a); };
+  T.clamp = function (v, a, b) { return Math.max(a, Math.min(b, v)); };
+
+  window.setTimeout(function () { T.toast(T.hint, 6000); }, 600);
+  return T;
+})();
+</script>
+<script>
+(function () {
+  var c = TV.ctx, W = TV.W, H = TV.H, TAU = Math.PI * 2, CELL = 40, GX = 160, GY = 90, COLS = 16, ROWS = 9, FLOORROW = 4;
+  var EMO = '"Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif';
+  var P = '#ff8fb8', P2 = '#ffc2da', P3 = '#ffe3ef', PU = '#b58cff', WD = '#d9a066';
+  function rrect(x, y, w, h, r) { c.beginPath(); c.moveTo(x + r, y); c.lineTo(x + w - r, y); c.quadraticCurveTo(x + w, y, x + w, y + r); c.lineTo(x + w, y + h - r); c.quadraticCurveTo(x + w, y + h, x + w - r, y + h); c.lineTo(x + r, y + h); c.quadraticCurveTo(x, y + h, x, y + h - r); c.lineTo(x, y + r); c.quadraticCurveTo(x, y, x + r, y); c.closePath(); }
+  function fr(x, y, w, h, col) { c.fillStyle = col; c.fillRect(x, y, w, h); }
+  function rr2(x, y, w, h, r, col) { rrect(x, y, w, h, Math.min(r, w / 2, h / 2)); c.fillStyle = col; c.fill(); }
+  function el(x, y, rx, ry, col) { c.fillStyle = col; c.beginPath(); c.ellipse(x, y, Math.max(0.1, rx), Math.max(0.1, ry), 0, 0, TAU); c.fill(); }
+  function ci(x, y, r, col) { c.fillStyle = col; c.beginPath(); c.arc(x, y, r, 0, TAU); c.fill(); }
+  function heart(x, y, s, col) { c.fillStyle = col; c.beginPath(); c.moveTo(x, y + s * 0.35); c.bezierCurveTo(x - s, y - s * 0.3, x - s * 0.5, y - s, x, y - s * 0.4); c.bezierCurveTo(x + s * 0.5, y - s, x + s, y - s * 0.3, x, y + s * 0.35); c.fill(); }
+  function tx(s, x, y, size, col, al) { c.font = 'bold ' + size + 'px "Segoe UI",Arial,sans-serif'; c.textAlign = al || 'center'; c.textBaseline = 'middle'; c.lineWidth = 4; c.strokeStyle = 'rgba(120,30,80,0.65)'; c.strokeText(s, x, y); c.fillStyle = col || '#fff'; c.fillText(s, x, y); }
+  function emo(s, x, y, size) { c.font = size + 'px ' + EMO; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillStyle = '#000'; c.fillText(s, x, y); }
+  function sofaD(a, b, d) { return function (x, y, w, h) { fr(x + w * 0.08, y + h * 0.85, w * 0.06, h * 0.15, d); fr(x + w * 0.86, y + h * 0.85, w * 0.06, h * 0.15, d); rr2(x, y + h * 0.08, w, h * 0.55, 14, a); rr2(x + w * 0.06, y + h * 0.42, w * 0.88, h * 0.4, 10, b); rr2(x, y + h * 0.3, w * 0.12, h * 0.55, 9, d); rr2(x + w * 0.88, y + h * 0.3, w * 0.12, h * 0.55, 9, d); }; }
+  /* ---------- catalogue: k 'f' floor item, 'w' wall item, 'r' rug (flat) ---------- */
+  var I = [
+    { id: 'bed', n: 'Princess bed', w: 4, h: 2, k: 'f', d: function (x, y, w, h) { fr(x, y + h * 0.78, w * 0.06, h * 0.22, '#7a3b57'); fr(x + w * 0.94, y + h * 0.78, w * 0.06, h * 0.22, '#7a3b57'); rr2(x, y + h * 0.45, w, h * 0.38, 6, '#c0568a'); rr2(x + w * 0.02, y + h * 0.18, w * 0.96, h * 0.36, 8, '#fff'); rr2(x + w * 0.3, y + h * 0.2, w * 0.68, h * 0.38, 8, P); rr2(x + w * 0.05, y + h * 0.12, w * 0.22, h * 0.22, 10, '#fff4fa'); rr2(x - 2, y, w * 0.07, h * 0.85, 4, '#a8406f'); heart(x + w * 0.64, y + h * 0.36, h * 0.12, '#fff'); } },
+    { id: 'sofa', n: 'Sofa', w: 4, h: 2, k: 'f', d: sofaD('#b58cff', '#c9a8ff', '#9a6ee8') },
+    { id: 'armchair', n: 'Armchair', w: 2, h: 2, k: 'f', d: sofaD('#ff8fb8', '#ffb3d1', '#e8689a') },
+    { id: 'coffee', n: 'Coffee table', w: 2, h: 1, k: 'f', d: function (x, y, w, h) { rr2(x, y + h * 0.1, w, h * 0.35, 6, '#fff'); fr(x + w * 0.1, y + h * 0.45, w * 0.08, h * 0.55, '#e0a0c0'); fr(x + w * 0.82, y + h * 0.45, w * 0.08, h * 0.55, '#e0a0c0'); ci(x + w * 0.5, y + h * 0.02, h * 0.12, '#ff6f91'); } },
+    { id: 'dining', n: 'Dining table', w: 3, h: 2, k: 'f', d: function (x, y, w, h) { rr2(x, y + h * 0.25, w, h * 0.22, 6, '#e8b27a'); fr(x + w * 0.08, y + h * 0.45, w * 0.07, h * 0.55, '#c98b5a'); fr(x + w * 0.85, y + h * 0.45, w * 0.07, h * 0.55, '#c98b5a'); rr2(x - w * 0.12, y + h * 0.35, w * 0.12, h * 0.4, 4, P); rr2(x + w, y + h * 0.35, w * 0.12, h * 0.4, 4, P); ci(x + w * 0.5, y + h * 0.2, h * 0.08, '#ff6f91'); } },
+    { id: 'wardrobe', n: 'Wardrobe', w: 2, h: 4, k: 'f', d: function (x, y, w, h) { rr2(x, y, w, h, 8, '#fff7fb'); c.strokeStyle = P; c.lineWidth = 4; rrect(x + 3, y + 3, w - 6, h - 6, 6); c.stroke(); fr(x + w / 2 - 1, y + 8, 2, h - 16, P2); ci(x + w * 0.42, y + h * 0.5, 3, '#d4a017'); ci(x + w * 0.58, y + h * 0.5, 3, '#d4a017'); heart(x + w / 2, y + h * 0.15, w * 0.12, P); } },
+    { id: 'vanity', n: 'Vanity mirror', w: 2, h: 3, k: 'f', d: function (x, y, w, h) { el(x + w / 2, y + h * 0.3, w * 0.4, h * 0.3, '#e7a6c4'); el(x + w / 2, y + h * 0.3, w * 0.34, h * 0.25, '#d8f3ff'); el(x + w * 0.4, y + h * 0.22, w * 0.08, h * 0.05, 'rgba(255,255,255,0.8)'); rr2(x, y + h * 0.6, w, h * 0.1, 5, '#fff'); fr(x + w * 0.06, y + h * 0.7, w * 0.07, h * 0.3, '#e0a0c0'); fr(x + w * 0.87, y + h * 0.7, w * 0.07, h * 0.3, '#e0a0c0'); rr2(x + w * 0.1, y + h * 0.5, w * 0.1, h * 0.1, 3, '#ff6f91'); ci(x + w * 0.75, y + h * 0.56, h * 0.04, '#b58cff'); } },
+    { id: 'tv', n: 'Television', w: 2, h: 2, k: 'f', d: function (x, y, w, h) { rr2(x + w * 0.1, y + h * 0.72, w * 0.8, h * 0.28, 5, '#fff'); rr2(x, y, w, h * 0.72, 8, '#222'); rr2(x + 5, y + 5, w - 10, h * 0.72 - 10, 5, '#58c4ff'); heart(x + w / 2, y + h * 0.35, h * 0.14, '#fff'); } },
+    { id: 'piano', n: 'Piano', w: 3, h: 2, k: 'f', d: function (x, y, w, h) { var i; rr2(x, y + h * 0.05, w, h * 0.5, 6, '#2b2b3a'); fr(x + w * 0.03, y + h * 0.5, w * 0.94, h * 0.18, '#fff'); for (i = 1; i < 10; i++) fr(x + w * 0.03 + i * w * 0.094, y + h * 0.5, 1, h * 0.18, '#999'); for (i = 0; i < 9; i++) if (i !== 2 && i !== 6) fr(x + w * 0.03 + i * w * 0.094 + w * 0.065, y + h * 0.5, w * 0.05, h * 0.11, '#222'); fr(x + w * 0.08, y + h * 0.68, w * 0.06, h * 0.32, '#2b2b3a'); fr(x + w * 0.86, y + h * 0.68, w * 0.06, h * 0.32, '#2b2b3a'); } },
+    { id: 'books', n: 'Bookshelf', w: 2, h: 3, k: 'f', d: function (x, y, w, h) { var i, j, cols = ['#ff6f91', '#b58cff', '#58c4ff', '#ffd21f', '#4cd6a0']; rr2(x, y, w, h, 4, '#c98b5a'); for (j = 0; j < 3; j++) { fr(x + 4, y + 4 + j * (h - 8) / 3, w - 8, (h - 8) / 3 - 3, '#f5deb3'); for (i = 0; i < 6; i++) fr(x + 7 + i * (w - 14) / 6, y + 8 + j * (h - 8) / 3, (w - 14) / 6 - 2, (h - 8) / 3 - 9, cols[(i + j) % 5]); } } },
+    { id: 'fridge', n: 'Fridge', w: 2, h: 4, k: 'f', d: function (x, y, w, h) { rr2(x, y, w, h, 8, '#e9f4ff'); fr(x + 3, y + h * 0.36, w - 6, 3, '#9bb8d0'); fr(x + w * 0.8, y + h * 0.1, 4, h * 0.2, '#9bb8d0'); fr(x + w * 0.8, y + h * 0.45, 4, h * 0.3, '#9bb8d0'); heart(x + w * 0.3, y + h * 0.2, w * 0.1, P); fr(x + w * 0.2, y + h * 0.55, w * 0.25, w * 0.25, '#ffd21f'); } },
+    { id: 'stove', n: 'Stove', w: 2, h: 2, k: 'f', d: function (x, y, w, h) { rr2(x, y + h * 0.3, w, h * 0.7, 6, '#eeeef5'); fr(x, y + h * 0.3, w, h * 0.08, '#c9c9d6'); el(x + w * 0.3, y + h * 0.34, w * 0.15, h * 0.04, '#333'); el(x + w * 0.7, y + h * 0.34, w * 0.15, h * 0.04, '#333'); rr2(x + w * 0.1, y + h * 0.5, w * 0.8, h * 0.4, 5, '#555'); rr2(x + w * 0.16, y + h * 0.56, w * 0.68, h * 0.26, 4, '#8fd6ff'); rr2(x + w * 0.18, y + h * 0.05, w * 0.28, h * 0.26, 4, '#ff8fb8'); } },
+    { id: 'counter', n: 'Kitchen counter', w: 3, h: 2, k: 'f', d: function (x, y, w, h) { rr2(x, y + h * 0.25, w, h * 0.75, 4, '#ffd0e4'); fr(x - 2, y + h * 0.2, w + 4, h * 0.1, '#fff'); el(x + w * 0.3, y + h * 0.22, w * 0.12, h * 0.04, '#9bb8d0'); fr(x + w * 0.29, y + h * 0.1, 3, h * 0.12, '#9bb8d0'); fr(x + w * 0.5, y + h * 0.32, 2, h * 0.6, '#f0a0c0'); fr(x + w * 0.25, y + h * 0.5, w * 0.05, 3, '#d4a017'); fr(x + w * 0.7, y + h * 0.5, w * 0.05, 3, '#d4a017'); } },
+    { id: 'bathtub', n: 'Bathtub', w: 4, h: 2, k: 'f', d: function (x, y, w, h) { var i; fr(x + w * 0.08, y + h * 0.82, w * 0.05, h * 0.18, '#d4a017'); fr(x + w * 0.87, y + h * 0.82, w * 0.05, h * 0.18, '#d4a017'); rr2(x, y + h * 0.3, w, h * 0.55, 20, '#fff'); el(x + w / 2, y + h * 0.4, w * 0.45, h * 0.1, '#bfe9ff'); for (i = 0; i < 7; i++) ci(x + w * (0.15 + i * 0.12), y + h * (0.32 + (i % 2) * 0.05), h * 0.07, 'rgba(255,255,255,0.9)'); fr(x + w * 0.9, y + h * 0.05, 4, h * 0.3, '#9bb8d0'); } },
+    { id: 'toilet', n: 'Toilet', w: 1, h: 2, k: 'f', d: function (x, y, w, h) { rr2(x + w * 0.1, y + h * 0.1, w * 0.8, h * 0.4, 5, '#fff'); el(x + w * 0.5, y + h * 0.65, w * 0.5, h * 0.18, '#fff'); fr(x + w * 0.25, y + h * 0.75, w * 0.5, h * 0.25, '#fff'); fr(x + w * 0.3, y + h * 0.08, w * 0.4, h * 0.05, '#9bb8d0'); } },
+    { id: 'sink', n: 'Sink', w: 2, h: 2, k: 'f', d: function (x, y, w, h) { fr(x + w * 0.4, y + h * 0.55, w * 0.2, h * 0.45, '#fff'); rr2(x + w * 0.05, y + h * 0.3, w * 0.9, h * 0.3, 10, '#fff'); el(x + w * 0.5, y + h * 0.36, w * 0.35, h * 0.06, '#bfe9ff'); fr(x + w * 0.48, y + h * 0.1, 4, h * 0.22, '#9bb8d0'); fr(x + w * 0.4, y + h * 0.08, w * 0.2, 4, '#9bb8d0'); } },
+    { id: 'shower', n: 'Shower', w: 2, h: 4, k: 'f', d: function (x, y, w, h) { var i; rr2(x, y, w, h, 6, 'rgba(190,235,255,0.45)'); c.strokeStyle = '#9bb8d0'; c.lineWidth = 3; rrect(x + 2, y + 2, w - 4, h - 4, 5); c.stroke(); fr(x + w * 0.45, y, 4, h * 0.2, '#9bb8d0'); el(x + w * 0.5, y + h * 0.22, w * 0.18, h * 0.03, '#9bb8d0'); for (i = 0; i < 6; i++) fr(x + w * (0.3 + i * 0.08), y + h * (0.3 + (i % 3) * 0.12), 2, h * 0.08, '#8fd6ff'); fr(x, y + h * 0.95, w, h * 0.05, '#fff'); } },
+    { id: 'rugr', n: 'Round rug', w: 4, h: 2, k: 'r', d: function (x, y, w, h) { el(x + w / 2, y + h / 2, w / 2, h / 2, P); el(x + w / 2, y + h / 2, w * 0.38, h * 0.38, P2); el(x + w / 2, y + h / 2, w * 0.22, h * 0.22, '#fff'); heart(x + w / 2, y + h / 2, h * 0.14, P); } },
+    { id: 'rugs', n: 'Striped rug', w: 4, h: 2, k: 'r', d: function (x, y, w, h) { var i; rr2(x, y, w, h, 10, '#b58cff'); for (i = 1; i < 6; i++) fr(x + 6, y + i * h / 6 - 2, w - 12, 4, i % 2 ? '#e3d3ff' : '#fff'); } },
+    { id: 'plant', n: 'Potted plant', w: 1, h: 2, k: 'f', d: function (x, y, w, h) { var i; for (i = 0; i < 4; i++) el(x + w * (0.25 + i * 0.17), y + h * (0.3 + (i % 2) * 0.1), w * 0.14, h * 0.28, i % 2 ? '#3aa63a' : '#4cc74c'); rr2(x + w * 0.18, y + h * 0.62, w * 0.64, h * 0.38, 5, '#e07a5f'); fr(x + w * 0.14, y + h * 0.6, w * 0.72, h * 0.07, '#c8573e'); } },
+    { id: 'bigplant', n: 'Big plant', w: 2, h: 3, k: 'f', d: function (x, y, w, h) { var i; for (i = 0; i < 7; i++) el(x + w * (0.15 + i * 0.12), y + h * (0.25 + Math.abs(3 - i) * 0.05), w * 0.12, h * 0.22, i % 2 ? '#2e9e44' : '#52c25a'); rr2(x + w * 0.2, y + h * 0.65, w * 0.6, h * 0.35, 6, '#b58cff'); fr(x + w * 0.16, y + h * 0.63, w * 0.68, h * 0.06, '#9a6ee8'); } },
+    { id: 'painting', n: 'Painting', w: 2, h: 2, k: 'w', d: function (x, y, w, h) { var g = c.createLinearGradient(0, y, 0, y + h); g.addColorStop(0, '#9fd8ff'); g.addColorStop(1, '#ffe3ef'); rr2(x, y, w, h, 4, '#d4a017'); c.fillStyle = g; c.fillRect(x + 5, y + 5, w - 10, h - 10); el(x + w * 0.3, y + h * 0.85, w * 0.35, h * 0.25, '#7ed87e'); el(x + w * 0.75, y + h * 0.9, w * 0.35, h * 0.25, '#52c25a'); ci(x + w * 0.72, y + h * 0.28, w * 0.1, '#ffd21f'); } },
+    { id: 'window', n: 'Window', w: 3, h: 3, k: 'w', d: function (x, y, w, h) { var g = c.createLinearGradient(0, y, 0, y + h); g.addColorStop(0, '#6cc4ff'); g.addColorStop(1, '#d8f3ff'); rr2(x + w * 0.1, y, w * 0.8, h, 6, '#fff'); c.fillStyle = g; c.fillRect(x + w * 0.14, y + h * 0.05, w * 0.72, h * 0.9); fr(x + w * 0.49, y + h * 0.05, 3, h * 0.9, '#fff'); fr(x + w * 0.14, y + h * 0.48, w * 0.72, 3, '#fff'); el(x + w * 0.3, y + h * 0.25, w * 0.1, h * 0.05, '#fff'); ci(x + w * 0.7, y + h * 0.2, w * 0.05, '#ffd21f'); rr2(x, y - h * 0.02, w * 0.2, h * 0.95, 8, P); rr2(x + w * 0.8, y - h * 0.02, w * 0.2, h * 0.95, 8, P); } },
+    { id: 'lamp', n: 'Floor lamp', w: 1, h: 3, k: 'f', d: function (x, y, w, h) { fr(x + w * 0.47, y + h * 0.25, 3, h * 0.7, '#9a7aa8'); el(x + w * 0.5, y + h * 0.96, w * 0.28, h * 0.04, '#9a7aa8'); c.fillStyle = P; c.beginPath(); c.moveTo(x + w * 0.2, y + h * 0.28); c.lineTo(x + w * 0.35, y + h * 0.05); c.lineTo(x + w * 0.65, y + h * 0.05); c.lineTo(x + w * 0.8, y + h * 0.28); c.fill(); el(x + w * 0.5, y + h * 0.3, w * 0.3, h * 0.04, 'rgba(255,240,150,0.7)'); } },
+    { id: 'clock', n: 'Wall clock', w: 1, h: 1, k: 'w', d: function (x, y, w, h) { ci(x + w / 2, y + h / 2, w * 0.45, '#ff8fb8'); ci(x + w / 2, y + h / 2, w * 0.36, '#fff'); c.strokeStyle = '#333'; c.lineWidth = 3; c.beginPath(); c.moveTo(x + w / 2, y + h / 2); c.lineTo(x + w / 2, y + h * 0.28); c.moveTo(x + w / 2, y + h / 2); c.lineTo(x + w * 0.68, y + h * 0.58); c.stroke(); } },
+    { id: 'teddy', n: 'Teddy bear', w: 1, h: 1, k: 'f', d: function (x, y, w, h) { ci(x + w * 0.2, y + h * 0.3, w * 0.12, '#b5834f'); ci(x + w * 0.8, y + h * 0.3, w * 0.12, '#b5834f'); el(x + w / 2, y + h * 0.75, w * 0.3, h * 0.25, '#c9975f'); ci(x + w / 2, y + h * 0.4, w * 0.28, '#c9975f'); el(x + w / 2, y + h * 0.48, w * 0.12, h * 0.09, '#f0d2a8'); ci(x + w * 0.42, y + h * 0.36, 2, '#222'); ci(x + w * 0.58, y + h * 0.36, 2, '#222'); heart(x + w / 2, y + h * 0.72, w * 0.1, P); } },
+    { id: 'balloons', n: 'Balloons', w: 1, h: 2, k: 'f', d: function (x, y, w, h) { var cols = [P, '#58c4ff', '#ffd21f'], i; c.strokeStyle = '#aaa'; c.lineWidth = 1; for (i = 0; i < 3; i++) { c.beginPath(); c.moveTo(x + w * (0.25 + i * 0.25), y + h * 0.4); c.lineTo(x + w * 0.5, y + h * 0.98); c.stroke(); el(x + w * (0.25 + i * 0.25), y + h * (0.25 + (i % 2) * 0.1), w * 0.18, h * 0.2, cols[i]); } } },
+    { id: 'heartposter', n: 'Heart poster', w: 2, h: 2, k: 'w', d: function (x, y, w, h) { rr2(x, y, w, h, 6, '#fff'); rr2(x + 4, y + 4, w - 8, h - 8, 4, P3); heart(x + w / 2, y + h * 0.52, w * 0.34, '#ff4f8b'); heart(x + w * 0.25, y + h * 0.25, w * 0.1, P); heart(x + w * 0.78, y + h * 0.75, w * 0.1, PU); } },
+    { id: 'fishtank', n: 'Fish tank', w: 3, h: 2, k: 'f', d: function (x, y, w, h) { rr2(x, y, w, h * 0.7, 6, 'rgba(160,225,255,0.85)'); c.strokeStyle = '#fff'; c.lineWidth = 3; rrect(x, y, w, h * 0.7, 6); c.stroke(); fr(x + 3, y + h * 0.58, w - 6, h * 0.1, '#f2d49b'); el(x + w * 0.3, y + h * 0.3, w * 0.08, h * 0.07, '#ff8a3d'); el(x + w * 0.65, y + h * 0.4, w * 0.07, h * 0.06, '#ff6f91'); fr(x + w * 0.8, y + h * 0.3, 3, h * 0.3, '#3aa63a'); rr2(x + w * 0.05, y + h * 0.7, w * 0.9, h * 0.3, 4, '#fff'); } },
+    { id: 'toybox', n: 'Toy box', w: 2, h: 1, k: 'f', d: function (x, y, w, h) { rr2(x, y + h * 0.35, w, h * 0.65, 5, PU); fr(x, y + h * 0.35, w, h * 0.1, '#9a6ee8'); heart(x + w / 2, y + h * 0.72, h * 0.14, '#fff'); fr(x + w * 0.15, y + h * 0.1, w * 0.18, h * 0.25, '#ff6f91'); fr(x + w * 0.4, y, w * 0.18, h * 0.35, '#ffd21f'); fr(x + w * 0.65, y + h * 0.15, w * 0.18, h * 0.2, '#58c4ff'); } },
+    { id: 'radio', n: 'Music box', w: 1, h: 1, k: 'f', d: function (x, y, w, h) { rr2(x + 2, y + h * 0.3, w - 4, h * 0.6, 5, '#ff8fb8'); ci(x + w * 0.3, y + h * 0.6, w * 0.15, '#fff'); ci(x + w * 0.7, y + h * 0.6, w * 0.15, '#fff'); ci(x + w * 0.3, y + h * 0.6, w * 0.07, '#333'); ci(x + w * 0.7, y + h * 0.6, w * 0.07, '#333'); c.strokeStyle = '#9a6ee8'; c.lineWidth = 2; c.beginPath(); c.moveTo(x + w * 0.7, y + h * 0.3); c.lineTo(x + w * 0.85, y + h * 0.05); c.stroke(); } }
+  ];
+  var IM = {}; (function () { var i; for (i = 0; i < I.length; i++) IM[I[i].id] = I[i]; })();
+  var WALLS = [['#ffc2da', 0], ['#ffe3ef', 1], ['#f7b6ff', 2], ['#c9e8ff', 0], ['#d6f5d6', 1], ['#fff1b8', 2], ['#e3d3ff', 3], ['#ffd6c2', 0], ['#ffffff', 3], ['#b8f0e6', 1], ['#ff9ec2', 3], ['#cfd8ff', 2]];
+  var FLOORS = ['wood', 'pinktile', 'whitetile', 'purplecarpet', 'checker', 'blue'];
+  var DRESS = ['#ff4f9a', '#b58cff', '#58c4ff', '#ffd21f', '#4cd6a0', '#ff7a59', '#ffffff', '#222244'], HAIR = ['#f5d36a', '#5a3a1e', '#222222', '#c0392b', '#ff8fb8', '#8e6bff', '#e8e8e8'];
+  var RN = ['Bedroom', 'Kitchen', 'Living room', 'Bathroom'];
+  /* ---------- state ---------- */
+  var rooms = [], cur = 0, hsel = 0, mode = 'house', sub = 'deco', cat = false, csel = 0, held = null, curs = { x: 8, y: 6 }, mvT = 0, t = 0, parts = [], toastS = '', toastT = 0, nightT = 0;
+  var doll = { x: 480, y: 400, dir: 1, dress: 0, hair: 0, style: 0, crown: true, walk: 0, act: '', actT: 0 };
+  function mkRoom(n) {
+    var d = [
+      { wall: 0, floor: 0, items: [['bed', 8, 4], ['wardrobe', 1, 1], ['window', 5, 0], ['rugr', 5, 7], ['lamp', 13, 3], ['teddy', 12, 6], ['heartposter', 12, 1]] },
+      { wall: 5, floor: 4, items: [['fridge', 1, 1], ['stove', 3, 3], ['counter', 5, 3], ['window', 9, 0], ['dining', 9, 5], ['clock', 14, 1]] },
+      { wall: 1, floor: 3, items: [['sofa', 3, 4], ['tv', 9, 3], ['rugs', 3, 7], ['plant', 13, 3], ['painting', 3, 0], ['piano', 11, 6], ['lamp', 1, 3]] },
+      { wall: 9, floor: 1, items: [['bathtub', 1, 4], ['toilet', 7, 3], ['sink', 9, 3], ['shower', 13, 1], ['window', 4, 0]] }
+    ][n], r = { wall: d.wall, floor: d.floor, items: [] }, i;
+    for (i = 0; i < d.items.length; i++) r.items.push({ id: d.items[i][0], x: d.items[i][1], y: d.items[i][2] });
+    return r;
+  }
+  function init() { var s = TV.store.get('dollhouse_v1', null), i; for (i = 0; i < 4; i++) rooms.push(mkRoom(i)); if (s && s.rooms && s.rooms.length === 4) { rooms = s.rooms; if (s.doll) { doll.dress = s.doll.dress | 0; doll.hair = s.doll.hair | 0; doll.style = s.doll.style | 0; doll.crown = !!s.doll.crown; } cur = s.cur | 0; hsel = cur; } }
+  function save() { TV.store.set('dollhouse_v1', { rooms: rooms, doll: { dress: doll.dress, hair: doll.hair, style: doll.style, crown: doll.crown }, cur: cur }); }
+  function say(s) { toastS = s; toastT = 1.8; }
+  function sfx(a, d, ty, v, sl) { TV.beep(a, d, ty || 'triangle', v || 0.06, sl); }
+  function spawn(e, x, y, n) { var i; for (i = 0; i < n; i++) parts.push({ e: e, x: x + (Math.random() - 0.5) * 50, y: y - Math.random() * 20, vx: (Math.random() - 0.5) * 30, vy: -30 - Math.random() * 30, l: 1.8 }); }
+  /* ---------- drawing a room ---------- */
+  function drawFloor(f, x, y, w, h) {
+    var i, j, k = FLOORS[f];
+    if (k === 'wood') { fr(x, y, w, h, '#e0a86c'); for (j = 0; j < h; j += 24) { fr(x, y + j, w, 2, 'rgba(120,70,30,0.35)'); for (i = (j / 24 % 2) * 60; i < w; i += 120) fr(x + i, y + j, 2, 24, 'rgba(120,70,30,0.3)'); } }
+    else if (k === 'pinktile' || k === 'whitetile' || k === 'checker') { for (j = 0; j < h; j += 40) for (i = 0; i < w; i += 40) fr(x + i, y + j, 40, 40, k === 'pinktile' ? ((i + j) / 40 % 2 ? '#ffc2da' : '#ffd9e8') : k === 'whitetile' ? ((i + j) / 40 % 2 ? '#f4f4fa' : '#e8ecf4') : ((i + j) / 40 % 2 ? '#fff' : '#ff8fb8')); }
+    else if (k === 'purplecarpet') { fr(x, y, w, h, '#c9a8ff'); for (j = 0; j < h; j += 10) fr(x, y + j, w, 2, 'rgba(255,255,255,0.18)'); }
+    else { fr(x, y, w, h, '#a8d8ff'); for (j = 0; j < h; j += 40) for (i = 0; i < w; i += 40) { c.strokeStyle = 'rgba(255,255,255,0.45)'; c.lineWidth = 2; c.strokeRect(x + i, y + j, 40, 40); } }
+  }
+  function drawWall(wi, x, y, w, h) {
+    var col = WALLS[wi][0], pt = WALLS[wi][1], i, j; fr(x, y, w, h, col);
+    if (pt === 1) { for (i = 0; i < w; i += 40) fr(x + i, y, 20, h, 'rgba(255,255,255,0.4)'); }
+    else if (pt === 2) { for (j = 0; j < h; j += 40) for (i = 0; i < w; i += 40) { ci(x + i + 20, y + j + 20, 5, 'rgba(255,255,255,0.7)'); } }
+    else if (pt === 3) { for (j = 0; j < h; j += 60) for (i = (j / 60 % 2) * 30; i < w; i += 60) heart(x + i + 25, y + j + 28, 12, 'rgba(255,255,255,0.65)'); }
+    fr(x, y + h - 8, w, 8, 'rgba(0,0,0,0.12)'); fr(x, y + h - 4, w, 4, '#fff');
+  }
+  function sortedItems(r) { var a = r.items.slice(0); a.sort(function (p, q) { var ip = IM[p.id], iq = IM[q.id], kp = ip.k === 'r' ? 0 : ip.k === 'w' ? 1 : 2, kq = iq.k === 'r' ? 0 : iq.k === 'w' ? 1 : 2; if (kp !== kq) return kp - kq; return (p.y + ip.h) - (q.y + iq.h); }); return a; }
+  function drawItem(it, ox, oy) { var d = IM[it.id]; d.d(ox + it.x * CELL, oy + it.y * CELL, d.w * CELL, d.h * CELL); }
+  function drawRoomBase(r, ox, oy) { drawWall(r.wall, ox, oy, COLS * CELL, FLOORROW * CELL); drawFloor(r.floor, ox, oy + FLOORROW * CELL, COLS * CELL, (ROWS - FLOORROW) * CELL); }
+  /* ---------- doll ---------- */
+  function drawDoll(x, y, o) {
+    var d = doll, s = d.dir, bob = o && o.dance ? Math.sin(t * 9) * 4 : (d.moving ? Math.sin(d.walk) * 2 : 0), sw = o && o.dance ? Math.sin(t * 6) * 6 : 0, dc = DRESS[d.dress], hc = HAIR[d.hair], st = d.style;
+    c.save(); c.translate(x, y + bob); if (o && o.sleep) { c.rotate(-Math.PI / 2 * s); c.translate(0, -30); }
+    c.fillStyle = 'rgba(0,0,0,0.2)'; c.beginPath(); c.ellipse(0, 2, 22, 6, 0, 0, TAU); c.fill();
+    fr(-8, -30, 5, 28, '#f6cfae'); fr(3, -30, 5, 28, '#f6cfae'); fr(-9, -4, 8, 5, '#ff4f9a'); fr(2, -4, 8, 5, '#ff4f9a');
+    c.fillStyle = hc; c.beginPath(); c.ellipse(-s * 8, -70, 13, 26, 0, 0, TAU); c.fill();
+    if (st === 0) { c.fillStyle = dc; c.beginPath(); c.moveTo(-9, -72); c.lineTo(9, -72); c.lineTo(22 + sw, -28); c.lineTo(-22 + sw, -28); c.closePath(); c.fill(); fr(-10, -72, 20, 6, dc); }
+    else if (st === 1) { c.fillStyle = '#fff'; rr2(-9, -74, 18, 22, 5, '#fff'); c.fillStyle = dc; c.beginPath(); c.moveTo(-10, -52); c.lineTo(10, -52); c.lineTo(18 + sw, -30); c.lineTo(-18 + sw, -30); c.closePath(); c.fill(); }
+    else { c.fillStyle = dc; c.beginPath(); c.moveTo(-9, -72); c.lineTo(9, -72); c.lineTo(30 + sw, -6); c.lineTo(-30 + sw, -6); c.closePath(); c.fill(); fr(-10, -72, 20, 6, dc); c.fillStyle = 'rgba(255,255,255,0.45)'; c.beginPath(); c.moveTo(0, -60); c.lineTo(8 + sw * 0.3, -8); c.lineTo(-8 + sw * 0.3, -8); c.closePath(); c.fill(); ci(0, -66, 2.5, '#fff'); }
+    fr(-6, -82, 12, 12, '#f6cfae'); fr(-15 * s - 3, -70, 6, 20, '#f6cfae'); fr(12 * s - 3, -70, 6, 20, '#f6cfae');
+    ci(0, -92, 14, '#f6cfae'); c.fillStyle = hc; c.beginPath(); c.arc(0, -96, 15, Math.PI * 1.05, TAU * 0.98); c.fill(); c.fillRect(-s * 15 - (s > 0 ? 0 : 4), -96, 5, 38);
+    if (!(o && o.sleep)) { ci(-5 + s * 2, -92, 2.3, '#222'); ci(5 + s * 2, -92, 2.3, '#222'); } else { fr(-8, -92, 6, 2, '#222'); fr(3, -92, 6, 2, '#222'); }
+    c.fillStyle = '#ff6f91'; c.beginPath(); c.arc(s * 2, -86, 3, 0, Math.PI); c.fill(); ci(-9, -87, 3, 'rgba(255,120,150,0.5)'); ci(9, -87, 3, 'rgba(255,120,150,0.5)');
+    if (d.crown) { c.fillStyle = '#ffd21f'; c.beginPath(); c.moveTo(-9, -104); c.lineTo(-9, -113); c.lineTo(-4, -108); c.lineTo(0, -115); c.lineTo(4, -108); c.lineTo(9, -113); c.lineTo(9, -104); c.fill(); ci(0, -110, 1.8, '#ff4f9a'); }
+    c.restore();
+  }
+  /* ---------- interactions ---------- */
+  var ACT = { bed: ['Sleep', '💤', 'sleep'], sofa: ['Relax', '💖', 'sit'], armchair: ['Relax', '💖', 'sit'], stove: ['Cook', '🍲', 'cook'], counter: ['Bake', '🍰', 'cook'], fridge: ['Snack', '🍓', 'cook'], piano: ['Play music', '🎵', 'dance'], radio: ['Dance!', '🎶', 'dance'], tv: ['Watch TV', '📺', 'sit'], bathtub: ['Bubble bath', '🫧', 'bath'], sink: ['Wash hands', '💧', 'bath'], shower: ['Shower', '💧', 'bath'], toilet: ['Use', '✨', 'bath'], vanity: ['Make-up', '✨', 'glam'], wardrobe: ['New outfit', '👗', 'outfit'], teddy: ['Hug', '💞', 'sit'], plant: ['Water plant', '💧', 'bath'], bigplant: ['Water plant', '💧', 'bath'], fishtank: ['Feed fish', '🐠', 'sit'], books: ['Read', '📖', 'sit'], toybox: ['Play', '🎈', 'dance'], dining: ['Dinner', '🍽️', 'cook'], balloons: ['Party!', '🎉', 'dance'], lamp: ['Lamp', '💡', 'sit'] };
+  function nearItem() {
+    var r = rooms[cur], i, it, d, best = null, bd = 9999, dx, dy, cx, cy, w, h, rx0, rx1, ry1, ay;
+    for (i = 0; i < r.items.length; i++) { it = r.items[i]; d = IM[it.id]; if (!ACT[it.id]) continue; rx0 = GX + it.x * CELL; rx1 = rx0 + d.w * CELL; ry1 = GY + (it.y + d.h) * CELL; dx = doll.x < rx0 ? rx0 - doll.x : doll.x > rx1 ? doll.x - rx1 : 0; dy = Math.abs(doll.y - ry1); if (dy > 80) dy -= 40; if (dy < 0) dy = 0; var dd = Math.sqrt(dx * dx + dy * dy); if (dd < 70 && dd < bd) { bd = dd; best = it; } }
+    return best;
+  }
+  function doAct(it) {
+    var a = ACT[it.id], d = IM[it.id], cx = GX + (it.x + d.w / 2) * CELL, ty = GY + (it.y + d.h) * CELL, kind = a[2];
+    doll.act = kind; doll.actT = kind === 'sleep' ? 4.5 : 2.6; doll.emo = a[1];
+    if (kind === 'sleep') { doll.x = GX + (it.x + d.w * 0.55) * CELL; doll.y = GY + (it.y + d.h * 0.55) * CELL + 12; nightT = 4.5; sfx(300, 0.5, 'sine', 0.05, -100); }
+    else { doll.x = Math.max(GX + 30, Math.min(GX + COLS * CELL - 30, cx)); doll.y = Math.max(GY + FLOORROW * CELL + 40, Math.min(GY + ROWS * CELL - 6, ty + 14)); sfx(600, 0.15, 'triangle', 0.07); }
+    if (kind === 'outfit') { doll.dress = (doll.dress + 1 + Math.floor(Math.random() * 3)) % DRESS.length; doll.style = (doll.style + 1) % 3; say('New outfit!'); save(); }
+    if (kind === 'glam') { doll.hair = (doll.hair + 1) % HAIR.length; say('New hair colour!'); save(); }
+    spawn(a[1], doll.x, doll.y - 120, kind === 'bath' ? 6 : 4); say(a[0] + '!');
+  }
+  /* ---------- input ---------- */
+  function cellItem(cx, cy) { var r = rooms[cur], i, it, d, best = null; for (i = 0; i < r.items.length; i++) { it = r.items[i]; d = IM[it.id]; if (cx >= it.x && cx < it.x + d.w && cy >= it.y && cy < it.y + d.h) { if (!best || IM[best.id].k === 'r' || (IM[it.id].k !== 'r' && it.y + d.h >= best.y + IM[best.id].h)) best = it; } } return best; }
+  function canPlace(id, x, y) { var d = IM[id]; if (x < 0 || y < 0 || x + d.w > COLS || y + d.h > ROWS) return false; if (d.k === 'w') return y + d.h <= FLOORROW + 1; return y + d.h > FLOORROW; }
+  function place() {
+    var r = rooms[cur];
+    if (held) { if (!canPlace(held.id, curs.x, curs.y)) { say(IM[held.id].k === 'w' ? 'This hangs on the wall' : 'Put it on the floor'); sfx(150, 0.1, 'square'); return; } r.items.push({ id: held.id, x: curs.x, y: curs.y }); sfx(700, 0.08); sfx(950, 0.1); spawn('✨', GX + (curs.x + IM[held.id].w / 2) * CELL, GY + curs.y * CELL + 30, 3); if (held.moving) held = null; save(); return; }
+    var it = cellItem(curs.x, curs.y); if (it) { r.items.splice(r.items.indexOf(it), 1); held = { id: it.id, moving: true, ox: it.x, oy: it.y }; sfx(500, 0.05); }
+  }
+  TV.on(function (type, key, rep) {
+    if (type !== 'down') return;
+    var n, r;
+    if (mode === 'house') {
+      if (key === 'left') hsel = hsel ^ 1; else if (key === 'right') hsel = hsel ^ 1; else if (key === 'up') hsel = (hsel + 2) % 4; else if (key === 'down') hsel = (hsel + 2) % 4;
+      else if (key === 'ok') { cur = hsel; mode = 'room'; sub = 'deco'; held = null; cat = false; doll.x = GX + 8 * CELL; doll.y = GY + 7 * CELL; sfx(600, 0.1); say(RN[cur]); save(); }
+      else if (key === 'back') TV.exit(); return;
+    }
+    if (cat) {
+      if (key === 'left') csel = (csel + I.length - 1) % I.length; else if (key === 'right') csel = (csel + 1) % I.length; else if (key === 'up') csel = (csel + I.length - 8) % I.length; else if (key === 'down') csel = (csel + 8) % I.length;
+      else if (key === 'ok') { held = { id: I[csel].id }; cat = false; sfx(700, 0.06); } else if (key === 'back' || key === 'k1') cat = false; return;
+    }
+    r = rooms[cur];
+    if (key === 'start' || key === 'view') { sub = sub === 'deco' ? 'play' : 'deco'; if (held && held.moving) { r.items.push({ id: held.id, x: held.ox, y: held.oy }); } held = null; if (sub === 'play') { doll.y = Math.max(doll.y, GY + FLOORROW * CELL + 50); } say(sub === 'play' ? 'Play with the doll!' : 'Decorate!'); sfx(500, 0.1); return; }
+    if (key === 'back') { if (held) { if (held.moving) r.items.push({ id: held.id, x: held.ox, y: held.oy }); held = null; } else { mode = 'house'; save(); } return; }
+    if (sub === 'deco') {
+      if (key === 'ok') place();
+      else if (key === 'k1') { cat = true; held = held && held.moving ? held : null; if (held) { r.items.push({ id: held.id, x: held.ox, y: held.oy }); held = null; } }
+      else if (key === 'k2') { r.wall = (r.wall + 1) % WALLS.length; sfx(500, 0.05); save(); }
+      else if (key === 'k3') { r.floor = (r.floor + 1) % FLOORS.length; sfx(450, 0.05); save(); }
+      else if (key === 'k4') { var it = cellItem(curs.x, curs.y); if (it) { r.items.splice(r.items.indexOf(it), 1); sfx(200, 0.12, 'sawtooth', 0.06); spawn('💨', GX + curs.x * CELL, GY + curs.y * CELL, 3); save(); } }
+    } else {
+      if (key === 'ok') { if (doll.act) return; var ni = nearItem(); if (ni) doAct(ni); else { say('Walk next to furniture'); } }
+      else if (key === 'k1') { doll.dress = (doll.dress + 1) % DRESS.length; sfx(700, 0.05); save(); }
+      else if (key === 'k2') { doll.hair = (doll.hair + 1) % HAIR.length; sfx(650, 0.05); save(); }
+      else if (key === 'k3') { doll.style = (doll.style + 1) % 3; sfx(600, 0.05); save(); }
+      else if (key === 'k4') { doll.crown = !doll.crown; sfx(800, 0.05); save(); }
+    }
+  });
+  function update(dt) {
+    var i, dx, dy, p;
+    dt = Math.min(dt, 0.04); t += dt; if (toastT > 0) toastT -= dt; if (nightT > 0) nightT -= dt;
+    for (i = parts.length - 1; i >= 0; i--) { p = parts[i]; p.x += p.vx * dt; p.y += p.vy * dt; p.l -= dt; if (p.l <= 0) parts.splice(i, 1); }
+    if (mode !== 'room' || cat) return;
+    if (doll.actT > 0) { doll.actT -= dt; if (Math.random() < 0.05) spawn(doll.emo || '✨', doll.x, doll.y - 110, 1); if (doll.actT <= 0) { doll.act = ''; } }
+    dx = (TV.held.right ? 1 : 0) - (TV.held.left ? 1 : 0); dy = (TV.held.down ? 1 : 0) - (TV.held.up ? 1 : 0);
+    if (sub === 'deco') { mvT -= dt; if ((dx || dy) && mvT <= 0) { curs.x = Math.max(0, Math.min(COLS - 1, curs.x + dx)); curs.y = Math.max(0, Math.min(ROWS - 1, curs.y + dy)); mvT = 0.11; } if (!dx && !dy) mvT = 0; }
+    else if (!doll.act) { doll.moving = !!(dx || dy); if (dx || dy) { doll.x = Math.max(GX + 24, Math.min(GX + COLS * CELL - 24, doll.x + dx * 150 * dt)); doll.y = Math.max(GY + FLOORROW * CELL + 36, Math.min(GY + ROWS * CELL - 4, doll.y + dy * 110 * dt)); if (dx) doll.dir = dx > 0 ? 1 : -1; doll.walk += dt * 12; } }
+  }
+  /* ---------- scenes ---------- */
+  function bgSky() { var g = c.createLinearGradient(0, 0, 0, H), i; g.addColorStop(0, '#7fd0ff'); g.addColorStop(1, '#ffe3f2'); c.fillStyle = g; c.fillRect(0, 0, W, H); ci(860, 70, 36, '#fff3a0'); c.fillStyle = 'rgba(255,255,255,0.85)'; for (i = 0; i < 4; i++) { var cx = ((i * 270 + t * 12) % 1200) - 120; el(cx, 70 + (i % 2) * 40, 70, 18, 'rgba(255,255,255,0.85)'); el(cx + 40, 60 + (i % 2) * 40, 40, 16, 'rgba(255,255,255,0.85)'); } }
+  function drawHouse() {
+    var i, ox, oy, sc = 0.45, rw = COLS * CELL * sc, rh = ROWS * CELL * sc, X0 = 154, Y0 = 118, k, r, gx, gy;
+    bgSky(); fr(0, 470, W, 70, '#7ed87e'); fr(0, 470, W, 8, '#52c25a'); for (i = 0; i < 9; i++) { heart(40 + i * 110 + (i % 2) * 30, 500 + (i % 3) * 12, 9, ['#ff8fb8', '#fff', '#ffd21f'][i % 3]); }
+    c.fillStyle = '#ff8fb8'; c.beginPath(); c.moveTo(X0 - 30, Y0 - 6); c.lineTo(480, 14); c.lineTo(W - X0 + 30, Y0 - 6); c.closePath(); c.fill(); c.fillStyle = 'rgba(255,255,255,0.25)'; c.beginPath(); c.moveTo(480, 14); c.lineTo(W - X0 + 30, Y0 - 6); c.lineTo(480, Y0 - 6); c.closePath(); c.fill(); fr(640, 20, 34, 50, '#d65a8c'); heart(480, 76, 22, '#fff'); fr(X0 - 40, Y0 - 10, 2 * (480 - X0 + 40), 14, '#ff4f8b');
+    rr2(X0 - 12, Y0 + 4, 2 * rw + 40, 2 * rh + 28, 8, '#fff'); fr(X0 - 12, Y0 + 2 * rh + 28, 2 * rw + 40, 18, '#ff8fb8');
+    for (i = 0; i < 4; i++) {
+      gx = i % 2; gy = Math.floor(i / 2); ox = X0 + gx * (rw + 12); oy = Y0 + 10 + gy * (rh + 10);
+      c.save(); c.beginPath(); c.rect(ox, oy, rw, rh); c.clip(); c.translate(ox, oy); c.scale(sc, sc); r = rooms[i]; drawRoomBase(r, 0, 0); var its = sortedItems(r); for (k = 0; k < its.length; k++) drawItem(its[k], 0, 0); if (i === cur) { c.translate(0, 0); drawDoll(doll.x - GX, doll.y - GY, { dance: false }); } c.restore();
+      c.strokeStyle = i === hsel ? '#ffd21f' : '#ff8fb8'; c.lineWidth = i === hsel ? 7 : 3; c.strokeRect(ox, oy, rw, rh);
+      tx(RN[i], ox + rw / 2, oy + rh - 14, 17, '#fff');
+    }
+    tx('Dream Dollhouse', W / 2, 40, 30, '#fff'); tx('Arrows: pick a room     OK: go in     Back: leave', W / 2, 508, 18, '#fff');
+  }
+  function drawRoom() {
+    var r = rooms[cur], its, i, it, d, hx, hy, ok, sd = null, dim = nightT > 0 ? Math.min(0.6, nightT) : 0, ni, sleeping = doll.act === 'sleep', dollDrawn = false, dollY = doll.y;
+    var g = c.createLinearGradient(0, 0, 0, H); g.addColorStop(0, '#ffb3d1'); g.addColorStop(1, '#ffe3f2'); c.fillStyle = g; c.fillRect(0, 0, W, H);
+    rr2(GX - 14, GY - 14, COLS * CELL + 28, ROWS * CELL + 28, 14, '#fff'); c.save(); c.beginPath(); c.rect(GX, GY, COLS * CELL, ROWS * CELL); c.clip();
+    drawRoomBase(r, GX, GY); its = sortedItems(r);
+    for (i = 0; i < its.length; i++) { it = its[i]; d = IM[it.id]; if (!dollDrawn && d.k === 'f' && GY + (it.y + d.h) * CELL > dollY + 0 && !sleeping) { drawDoll(doll.x, doll.y, { dance: doll.act === 'dance' }); dollDrawn = true; } drawItem(it, GX, GY); if (sleeping && it.id === 'bed') { drawDoll(doll.x, doll.y, { sleep: true }); } }
+    if (!dollDrawn && !sleeping) drawDoll(doll.x, doll.y, { dance: doll.act === 'dance' });
+    if (dim) { c.fillStyle = 'rgba(15,10,60,' + dim + ')'; c.fillRect(GX, GY, COLS * CELL, ROWS * CELL); }
+    for (i = 0; i < parts.length; i++) { c.globalAlpha = Math.min(1, parts[i].l); emo(parts[i].e, parts[i].x, parts[i].y, 26); } c.globalAlpha = 1;
+    if (sub === 'deco' && !cat) {
+      hx = GX + curs.x * CELL; hy = GY + curs.y * CELL;
+      if (held) { d = IM[held.id]; ok = canPlace(held.id, curs.x, curs.y); c.globalAlpha = 0.75; d.d(hx, hy, d.w * CELL, d.h * CELL); c.globalAlpha = 1; c.strokeStyle = ok ? '#4cd964' : '#ff4040'; c.lineWidth = 4; c.setLineDash([8, 5]); c.strokeRect(hx, hy, d.w * CELL, d.h * CELL); c.setLineDash([]); }
+      else { c.strokeStyle = '#ffd21f'; c.lineWidth = 4; c.strokeRect(hx + 2, hy + 2, CELL - 4, CELL - 4); sd = cellItem(curs.x, curs.y); if (sd) { c.strokeStyle = 'rgba(255,255,255,0.9)'; c.lineWidth = 3; c.strokeRect(GX + sd.x * CELL, GY + sd.y * CELL, IM[sd.id].w * CELL, IM[sd.id].h * CELL); } }
+    }
+    c.restore();
+    fr(0, 0, W, 78, 'rgba(255,255,255,0.0)'); tx(RN[cur], W / 2, 36, 34, '#fff');
+    tx(sub === 'deco' ? 'DECORATE' : 'PLAY', 90, 36, 22, sub === 'deco' ? '#ffe14d' : '#9ff', 'center');
+    if (sub === 'deco') {
+      tx(held ? (held.moving ? 'Moving ' : 'Placing ') + IM[held.id].n + ' - OK to put down, Back to cancel' : (sd ? IM[sd.id].n + ' - OK to pick up, 4 to delete' : 'Move the cursor. OK on an item picks it up.'), W / 2, 478, 20, '#fff');
+      tx('1 Catalogue   2 Wallpaper   3 Floor   4 Delete   P Play   Back Rooms', W / 2, 512, 18, '#fff');
+    } else {
+      ni = nearItem(); tx(doll.act ? '...' : (ni ? 'OK: ' + ACT[ni.id][0] : 'Walk up to the furniture'), W / 2, 478, 24, ni && !doll.act ? '#ffe14d' : '#fff');
+      tx('Arrows walk   1 Dress   2 Hair   3 Style   4 Crown   P Decorate   Back Rooms', W / 2, 512, 18, '#fff');
+    }
+    if (toastT > 0) tx(toastS, W / 2, 72, 24, '#ffe14d');
+    if (cat) drawCat();
+  }
+  function drawCat() {
+    var i, d, col, row, x, y, sc, w0 = 8, cw = 104, ch = 80, X = 60, Y = 60;
+    c.fillStyle = 'rgba(60,10,50,0.55)'; c.fillRect(0, 0, W, H); rr2(X - 16, Y - 40, w0 * cw + 32, 4 * ch + 150, 16, '#fff0f7');
+    tx('Catalogue', W / 2, Y - 14, 28, '#fff');
+    for (i = 0; i < I.length; i++) { col = i % w0; row = Math.floor(i / w0); x = X + col * cw; y = Y + 10 + row * ch; d = I[i]; rr2(x + 3, y, cw - 6, ch - 6, 10, i === csel ? '#ffd21f' : '#ffe3ef'); sc = Math.min((cw - 24) / (d.w * CELL), (ch - 24) / (d.h * CELL)); c.save(); c.translate(x + cw / 2 - d.w * CELL * sc / 2, y + (ch - 6) / 2 - d.h * CELL * sc / 2); c.scale(sc, sc); d.d(0, 0, d.w * CELL, d.h * CELL); c.restore(); }
+    tx(I[csel].n + (I[csel].k === 'w' ? '  (wall)' : I[csel].k === 'r' ? '  (rug)' : ''), W / 2, Y + 4 * ch + 40, 28, '#fff'); tx('Arrows choose   OK take it   Back close', W / 2, Y + 4 * ch + 80, 20, '#fff');
+  }
+  function draw() { if (mode === 'house') drawHouse(); else drawRoom(); }
+  init(); TV.loop(update, draw);
+})();
+</script>
+
+</body></html>

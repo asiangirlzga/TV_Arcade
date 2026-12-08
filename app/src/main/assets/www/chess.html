@@ -1,0 +1,510 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Chess</title>
+<style>
+  html,body{margin:0;height:100%;background:#0b1030;overflow:hidden;font-family:Arial,Helvetica,sans-serif;touch-action:none;-webkit-user-select:none;user-select:none}
+  #wrap{position:relative;width:100%;height:100%;display:-webkit-flex;display:flex;-webkit-align-items:center;align-items:center;-webkit-justify-content:center;justify-content:center}
+  canvas{display:block;background:#0b1030}
+  #toast{position:absolute;left:0;right:0;bottom:3%;text-align:center;color:#cfd6ff;font-size:18px;text-shadow:0 1px 3px #000;pointer-events:none;opacity:0;-webkit-transition:opacity .4s;transition:opacity .4s}
+  #pad{position:absolute;left:0;right:0;bottom:0;display:none;padding:12px;box-sizing:border-box;pointer-events:none;-webkit-justify-content:space-between;justify-content:space-between;-webkit-align-items:flex-end;align-items:flex-end}
+  .touch #pad{display:-webkit-flex;display:flex}
+  .pb{pointer-events:auto;width:68px;height:68px;border-radius:50%;background:rgba(255,255,255,.2);border:2px solid rgba(255,255,255,.45);color:#fff;font-size:24px;line-height:64px;text-align:center;margin:4px;display:inline-block;-webkit-tap-highlight-color:transparent}
+  .pb.on{background:rgba(255,255,255,.5)}
+  #exit{position:absolute;right:8px;top:6px;color:#fff;background:rgba(0,0,0,.35);border-radius:6px;padding:6px 10px;font-size:15px;display:none}
+  .touch #exit{display:block}
+</style></head>
+<body><div id="wrap">
+  <canvas id="c" width="960" height="540"></canvas>
+  <div id="toast"></div>
+  <div id="exit">Menu</div>
+  <div id="pad"><div><span class="pb" data-k="left">&#9664;</span><span class="pb" data-k="right">&#9654;</span></div>
+  <div><span class="pb" data-k="up">&#9650;</span><span class="pb" data-k="down">&#9660;</span><span class="pb" data-k="ok">OK</span><span class="pb" id="vw" data-k="view" style="display:none">2D/3D</span></div></div>
+</div>
+<script>
+'use strict';
+/* ---------- TV: input, loop, audio, helpers ---------- */
+var TV = (function () {
+  var T = {}, cv = document.getElementById('c'), handlers = [], held = {}, actx = null, muted = false;
+  T.cv = cv; T.ctx = cv.getContext('2d'); T.W = cv.width; T.H = cv.height; T.held = held; T.hint = "Arrows: move cursor. OK: pick up \/ put down. Back: cancel \/ menu. 1: undo. 2: hint.";
+
+  /* Turn any key (TV remote, keyboard, game pad app) into: left right up down ok back start */
+  function norm(e) {
+    var k = e.key, c = e.keyCode || e.which;
+    if (k === 'ArrowLeft' || c === 37 || c === 21 || k === 'a' || k === 'A') return 'left';
+    if (k === 'ArrowRight' || c === 39 || c === 22 || k === 'd' || k === 'D') return 'right';
+    if (k === 'ArrowUp' || c === 38 || c === 19 || k === 'w' || k === 'W') return 'up';
+    if (k === 'ArrowDown' || c === 40 || c === 20 || k === 's' || k === 'S') return 'down';
+    if (k === 'Enter' || c === 13 || c === 23 || k === ' ' || c === 32 || k === 'Select' || c === 96 || k === 'z' || k === 'Z') return 'ok';
+    if (k === 'Escape' || c === 27 || c === 8 || c === 4 || c === 461 || c === 10009 || c === 10182 || c === 97 || k === 'GoBack' || k === 'BrowserBack') return 'back';
+    if (k === '1' || c === 403 || k === 'q' || k === 'Q') return 'k1';
+    if (k === '2' || c === 405) return 'k2';
+    if (k === '3' || c === 404 || k === 'e' || k === 'E') return 'k3';
+    if (k === '4' || c === 406 || k === 'h' || k === 'H') return 'k4';
+    if (k === 'v' || k === 'V') return 'view';
+    if (k === 'p' || k === 'P' || c === 80 || c === 108 || c === 415 || c === 179) return 'start';
+    return '';
+  }
+  function fire(type, key, rep) {
+    if (type === 'down') { if (!rep) held[key] = true; } else held[key] = false;
+    for (var i = 0; i < handlers.length; i++) { try { handlers[i](type, key, !!rep); } catch (err) { if (window.console) console.error(err); } }
+  }
+  T.on = function (fn) { handlers.push(fn); };
+  T.fire = fire;
+  /* Absolute pen from the phone's Pen Pad: x,y in canvas pixels, down = pen touching, f = pressure 0..1 */
+  var penFns = []; T.penAware = false;
+  T.onPen = function (fn) { T.penAware = true; penFns.push(fn); };
+  T.firePen = function (nx, ny, isDown, f) {
+    var e = { x: Math.max(0, Math.min(1, nx)) * T.W, y: Math.max(0, Math.min(1, ny)) * T.H, down: !!isDown, f: f || 0 };
+    for (var i = 0; i < penFns.length; i++) { try { penFns[i](e); } catch (err) { if (window.console) console.error(err); } }
+  };
+  window.addEventListener('keydown', function (e) {
+    var k = norm(e); if (!k) return;
+    e.preventDefault(); fire('down', k, e.repeat);
+  }, false);
+  window.addEventListener('keyup', function (e) {
+    var k = norm(e); if (!k) return;
+    e.preventDefault(); fire('up', k, false);
+  }, false);
+
+  /* Touch pad for phones and tablets */
+  window.addEventListener('touchstart', function () { document.documentElement.className = 'touch'; T.fit(); }, false);
+  var btns = document.querySelectorAll('.pb');
+  for (var i = 0; i < btns.length; i++) (function (b) {
+    var k = b.getAttribute('data-k');
+    function on(e) { e.preventDefault(); b.className = 'pb on'; fire('down', k, false); }
+    function off(e) { e.preventDefault(); b.className = 'pb'; fire('up', k, false); }
+    b.addEventListener('touchstart', on, false); b.addEventListener('touchend', off, false); b.addEventListener('touchcancel', off, false);
+    b.addEventListener('mousedown', on, false); b.addEventListener('mouseup', off, false); b.addEventListener('mouseleave', off, false);
+  })(btns[i]);
+  document.getElementById('exit').addEventListener('click', function () { T.exit(); }, false);
+
+  T.exit = function () { window.location.href = 'index.html'; };
+
+  /* Scale the 960x540 canvas to fit the screen */
+  T.fit = function () {
+    var r = Math.min(window.innerWidth / T.W, window.innerHeight / T.H);
+    cv.style.width = Math.floor(T.W * r) + 'px'; cv.style.height = Math.floor(T.H * r) + 'px';
+  };
+  window.addEventListener('resize', T.fit, false); T.fit();
+
+
+  /* 2D / 3D view: ?v=2d or ?v=3d, remembered, default 3d. Press V (or the 2D/3D pad button) to switch. */
+  T.view = function () {
+    var m = /[?&]v=(2d|3d)/.exec(window.location.search);
+    if (m) return m[1];
+    return T.store.get('view', '3d') === '2d' ? '2d' : '3d';
+  };
+  T.dual = false;
+  T.pick = function (d2, d3) {
+    T.dual = true; var vw = document.getElementById('vw'); if (vw) vw.style.display = '';
+    return function () { if (T.view() === '2d') d2(); else d3(); };
+  };
+  T.on(function (type, key) {
+    if (type !== 'down' || key !== 'view' || !T.dual) return;
+    var n = T.view() === '2d' ? '3d' : '2d'; T.store.set('view', n);
+    if (window.history && history.replaceState) { try { history.replaceState(null, '', window.location.pathname); } catch (e) { /* ignore */ } }
+    T.toast('View: ' + n.toUpperCase(), 1500);
+  });
+
+  T.loop = function (update, draw) {
+    var last = 0;
+    function frame(now) {
+      if (!last) last = now;
+      var dt = Math.min(0.05, Math.max(0, (now - last) / 1000)); last = now;
+      update(dt); draw();
+      window.requestAnimationFrame(frame);
+    }
+    window.requestAnimationFrame(frame);
+  };
+
+  T.toast = function (msg, ms) {
+    var el = document.getElementById('toast'); el.textContent = msg; el.style.opacity = 1;
+    clearTimeout(T._tt); T._tt = setTimeout(function () { el.style.opacity = 0; }, ms || 4000);
+  };
+
+  T.store = {
+    get: function (k, d) { try { var v = window.localStorage.getItem('tvarcade_' + k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } },
+    set: function (k, v) { try { window.localStorage.setItem('tvarcade_' + k, JSON.stringify(v)); } catch (e) { /* ignore */ } }
+  };
+
+  T.ac = function () { try { if (!actx) actx = new (window.AudioContext || window.webkitAudioContext)(); return actx; } catch (e) { return null; } };
+  T.setMuted = function (m) { muted = !!m; };
+  T.isMuted = function () { return muted; };
+  T.beep = function (freq, dur, type, vol, slide) {
+    if (muted) return;
+    try {
+      if (!actx) actx = new (window.AudioContext || window.webkitAudioContext)();
+      var t = actx.currentTime, o = actx.createOscillator(), g = actx.createGain();
+      o.type = type || 'square'; o.frequency.setValueAtTime(freq, t);
+      if (slide) o.frequency.linearRampToValueAtTime(slide, t + dur);
+      g.gain.setValueAtTime(vol || 0.1, t); g.gain.linearRampToValueAtTime(0, t + dur);
+      o.connect(g); g.connect(actx.destination); o.start(t); o.stop(t + dur);
+    } catch (e) { /* no audio */ }
+  };
+
+  /* Text with a dark outline so it reads on any background */
+  T.text = function (s, x, y, size, color, align) {
+    var c = T.ctx; c.font = 'bold ' + size + 'px Arial, Helvetica, sans-serif'; c.textAlign = align || 'center'; c.textBaseline = 'middle';
+    c.lineWidth = Math.max(3, size / 6); c.strokeStyle = 'rgba(8,12,40,.85)'; c.lineJoin = 'round'; c.strokeText(s, x, y);
+    c.fillStyle = color || '#fff'; c.fillText(s, x, y);
+  };
+  T.panel = function (title, lines, accent) {
+    var c = T.ctx; c.fillStyle = 'rgba(8,12,40,.72)'; c.fillRect(0, 0, T.W, T.H);
+    T.text(title, T.W / 2, T.H * 0.30, 64, accent || '#ffd21f');
+    for (var i = 0; i < lines.length; i++) T.text(lines[i], T.W / 2, T.H * 0.46 + i * 38, 26, '#dfe5ff');
+  };
+  T.rnd = function (a, b) { return a + Math.random() * (b - a); };
+  T.clamp = function (v, a, b) { return Math.max(a, Math.min(b, v)); };
+
+  window.setTimeout(function () { T.toast(T.hint, 6000); }, 600);
+  return T;
+})();
+</script>
+<script>
+(function () {
+  var c = TV.ctx, W = TV.W, H = TV.H, TAU = Math.PI * 2;
+  var X0 = 30, Y0 = 30, SQ = 60;
+  var VAL = [0, 100, 320, 330, 500, 900, 0];
+  var PST = [null,
+    [0, 0, 0, 0, 0, 0, 0, 0, 50, 50, 50, 50, 50, 50, 50, 50, 10, 10, 20, 30, 30, 20, 10, 10, 5, 5, 10, 25, 25, 10, 5, 5, 0, 0, 0, 20, 20, 0, 0, 0, 5, -5, -10, 0, 0, -10, -5, 5, 5, 10, 10, -20, -20, 10, 10, 5, 0, 0, 0, 0, 0, 0, 0, 0],
+    [-50, -40, -30, -30, -30, -30, -40, -50, -40, -20, 0, 0, 0, 0, -20, -40, -30, 0, 10, 15, 15, 10, 0, -30, -30, 5, 15, 20, 20, 15, 5, -30, -30, 0, 15, 20, 20, 15, 0, -30, -30, 5, 10, 15, 15, 10, 5, -30, -40, -20, 0, 5, 5, 0, -20, -40, -50, -40, -30, -30, -30, -30, -40, -50],
+    [-20, -10, -10, -10, -10, -10, -10, -20, -10, 0, 0, 0, 0, 0, 0, -10, -10, 0, 5, 10, 10, 5, 0, -10, -10, 5, 5, 10, 10, 5, 5, -10, -10, 0, 10, 10, 10, 10, 0, -10, -10, 10, 10, 10, 10, 10, 10, -10, -10, 5, 0, 0, 0, 0, 5, -10, -20, -10, -10, -10, -10, -10, -10, -20],
+    [0, 0, 0, 0, 0, 0, 0, 0, 5, 10, 10, 10, 10, 10, 10, 5, -5, 0, 0, 0, 0, 0, 0, -5, -5, 0, 0, 0, 0, 0, 0, -5, -5, 0, 0, 0, 0, 0, 0, -5, -5, 0, 0, 0, 0, 0, 0, -5, -5, 0, 0, 0, 0, 0, 0, -5, 0, 0, 0, 5, 5, 0, 0, 0],
+    [-20, -10, -10, -5, -5, -10, -10, -20, -10, 0, 0, 0, 0, 0, 0, -10, -10, 0, 5, 5, 5, 5, 0, -10, -5, 0, 5, 5, 5, 5, 0, -5, 0, 0, 5, 5, 5, 5, 0, -5, -10, 5, 5, 5, 5, 5, 0, -10, -10, 0, 5, 0, 0, 0, 0, -10, -20, -10, -10, -5, -5, -10, -10, -20],
+    [-30, -40, -40, -50, -50, -40, -40, -30, -30, -40, -40, -50, -50, -40, -40, -30, -30, -40, -40, -50, -50, -40, -40, -30, -30, -40, -40, -50, -50, -40, -40, -30, -20, -30, -30, -40, -40, -30, -30, -20, -10, -20, -20, -20, -20, -20, -20, -10, 20, 20, 0, 0, 0, 0, 20, 20, 20, 30, 10, 0, 0, 10, 30, 20]];
+  var KN = [[-2, -1], [-2, 1], [-1, -2], [-1, 2], [1, -2], [1, 2], [2, -1], [2, 1]], KG = [[-1, -1], [-1, 0], [-1, 1], [0, -1], [0, 1], [1, -1], [1, 0], [1, 1]];
+  var DIAG = [[-1, -1], [-1, 1], [1, -1], [1, 1]], ORTH = [[-1, 0], [1, 0], [0, -1], [0, 1]];
+  var LEVELS = ['Easy', 'Medium', 'Hard'], LETTER = ['', '', 'N', 'B', 'R', 'Q', 'K'];
+
+  /* ------------------------------------------------------------ rules */
+  var B = [], side = 1, cr = 15, ep = -1, hm = 0, hist = [], keys = [];
+  function setup() {
+    var i, back = [4, 2, 3, 5, 6, 3, 2, 4];
+    for (i = 0; i < 64; i++) B[i] = 0;
+    for (i = 0; i < 8; i++) { B[i] = -back[i]; B[8 + i] = -1; B[48 + i] = 1; B[56 + i] = back[i]; }
+    side = 1; cr = 15; ep = -1; hm = 0; hist = []; keys = [key()];
+  }
+  function key() { return B.join(',') + '|' + side + '|' + cr + '|' + ep; }
+  function attacked(sq, by) {
+    var r = sq >> 3, cc = sq & 7, i, rr, c2, pr = by === 1 ? r + 1 : r - 1, d, a;
+    if (pr >= 0 && pr < 8) { if (cc > 0 && B[pr * 8 + cc - 1] === by) return true; if (cc < 7 && B[pr * 8 + cc + 1] === by) return true; }
+    for (i = 0; i < 8; i++) { rr = r + KN[i][0]; c2 = cc + KN[i][1]; if (rr >= 0 && rr < 8 && c2 >= 0 && c2 < 8 && B[rr * 8 + c2] === by * 2) return true; }
+    for (i = 0; i < 8; i++) { rr = r + KG[i][0]; c2 = cc + KG[i][1]; if (rr >= 0 && rr < 8 && c2 >= 0 && c2 < 8 && B[rr * 8 + c2] === by * 6) return true; }
+    for (d = 0; d < 8; d++) {
+      var dir = d < 4 ? DIAG[d] : ORTH[d - 4]; rr = r + dir[0]; c2 = cc + dir[1];
+      while (rr >= 0 && rr < 8 && c2 >= 0 && c2 < 8) {
+        a = B[rr * 8 + c2];
+        if (a) { if (a === by * 5 || (d < 4 ? a === by * 3 : a === by * 4)) return true; break; }
+        rr += dir[0]; c2 += dir[1];
+      }
+    }
+    return false;
+  }
+  function kingSq(s) { for (var i = 0; i < 64; i++) if (B[i] === s * 6) return i; return -1; }
+  function inCheck(s) { return attacked(kingSq(s), -s); }
+  function mv(f, t) { return { f: f, t: t, pr: 0, ep: false, ca: false }; }
+  function gen(s, caps) {
+    var out = [], i, pc, a, r, cc, t, k, d, rr, c2, dr, dc, promoRow = s === 1 ? 0 : 7, startRow = s === 1 ? 6 : 1, dir, q;
+    function addP(f, to) { if ((to >> 3) === promoRow) { var p = [5, 4, 3, 2], j; for (j = 0; j < 4; j++) { var m = mv(f, to); m.pr = p[j]; out.push(m); } } else out.push(mv(f, to)); }
+    for (i = 0; i < 64; i++) {
+      pc = B[i]; if (!pc || pc * s < 0) continue;
+      a = pc * s; r = i >> 3; cc = i & 7;
+      if (a === 1) {
+        dr = s === 1 ? -1 : 1; rr = r + dr; t = rr * 8 + cc;
+        if (!B[t]) { if (!caps || rr === promoRow) addP(i, t); if (!caps && r === startRow && !B[t + dr * 8]) out.push(mv(i, t + dr * 8)); }
+        for (dc = -1; dc <= 1; dc += 2) {
+          c2 = cc + dc; if (c2 < 0 || c2 > 7) continue; t = rr * 8 + c2;
+          if (B[t] * s < 0) addP(i, t); else if (t === ep && !B[t]) { q = mv(i, t); q.ep = true; out.push(q); }
+        }
+      } else if (a === 2 || a === 6) {
+        var tab = a === 2 ? KN : KG;
+        for (k = 0; k < 8; k++) { rr = r + tab[k][0]; c2 = cc + tab[k][1]; if (rr < 0 || rr > 7 || c2 < 0 || c2 > 7) continue; t = rr * 8 + c2; if (B[t] * s > 0) continue; if (caps && !B[t]) continue; out.push(mv(i, t)); }
+        if (a === 6 && !caps) {
+          if (s === 1 && i === 60 && !attacked(60, -1)) {
+            if ((cr & 1) && !B[61] && !B[62] && B[63] === 4 && !attacked(61, -1) && !attacked(62, -1)) { q = mv(60, 62); q.ca = true; out.push(q); }
+            if ((cr & 2) && !B[59] && !B[58] && !B[57] && B[56] === 4 && !attacked(59, -1) && !attacked(58, -1)) { q = mv(60, 58); q.ca = true; out.push(q); }
+          } else if (s === -1 && i === 4 && !attacked(4, 1)) {
+            if ((cr & 4) && !B[5] && !B[6] && B[7] === -4 && !attacked(5, 1) && !attacked(6, 1)) { q = mv(4, 6); q.ca = true; out.push(q); }
+            if ((cr & 8) && !B[3] && !B[2] && !B[1] && B[0] === -4 && !attacked(3, 1) && !attacked(2, 1)) { q = mv(4, 2); q.ca = true; out.push(q); }
+          }
+        }
+      } else {
+        for (d = (a === 4 ? 4 : 0); d < (a === 3 ? 4 : 8); d++) {
+          dir = d < 4 ? DIAG[d] : ORTH[d - 4]; rr = r + dir[0]; c2 = cc + dir[1];
+          while (rr >= 0 && rr < 8 && c2 >= 0 && c2 < 8) {
+            t = rr * 8 + c2;
+            if (B[t] * s > 0) break;
+            if (B[t]) { out.push(mv(i, t)); break; }
+            if (!caps) out.push(mv(i, t));
+            rr += dir[0]; c2 += dir[1];
+          }
+        }
+      }
+    }
+    return out;
+  }
+  function make(m) {
+    var pc = B[m.f], a = pc < 0 ? -pc : pc, u = { m: m, pc: pc, cap: B[m.t], cr: cr, ep: ep, hm: hm, cs: -1 };
+    B[m.t] = pc; B[m.f] = 0;
+    if (m.ep) { u.cs = m.t + (side === 1 ? 8 : -8); u.cap = B[u.cs]; B[u.cs] = 0; }
+    if (m.pr) B[m.t] = side * m.pr;
+    if (m.ca) { if (m.t > m.f) { B[m.f + 1] = B[m.f + 3]; B[m.f + 3] = 0; } else { B[m.f - 1] = B[m.f - 4]; B[m.f - 4] = 0; } }
+    if (a === 6) cr &= side === 1 ? ~3 : ~12;
+    if (m.f === 63 || m.t === 63) cr &= ~1; if (m.f === 56 || m.t === 56) cr &= ~2; if (m.f === 7 || m.t === 7) cr &= ~4; if (m.f === 0 || m.t === 0) cr &= ~8;
+    ep = (a === 1 && (m.t - m.f === 16 || m.f - m.t === 16)) ? (m.f + m.t) / 2 : -1;
+    hm = (a === 1 || u.cap) ? 0 : hm + 1;
+    side = -side; return u;
+  }
+  function unmake(u) {
+    var m = u.m; side = -side; B[m.f] = u.pc;
+    if (m.ep) { B[m.t] = 0; B[u.cs] = u.cap; } else B[m.t] = u.cap;
+    if (m.ca) { if (m.t > m.f) { B[m.f + 3] = B[m.f + 1]; B[m.f + 1] = 0; } else { B[m.f - 4] = B[m.f - 1]; B[m.f - 1] = 0; } }
+    cr = u.cr; ep = u.ep; hm = u.hm;
+  }
+  function legal(s, caps) {
+    var ms = gen(s, caps), out = [], ks = kingSq(s), i, u, ok;
+    for (i = 0; i < ms.length; i++) {
+      u = make(ms[i]); ok = !attacked(B[ms[i].t] === s * 6 ? ms[i].t : ks, -s); unmake(u); if (ok) out.push(ms[i]);
+    }
+    return out;
+  }
+
+  /* ------------------------------------------------------------ the computer */
+  var nodes = 0, nodeLimit = 0, qd = 0;
+  function evaluate() {
+    var sc = 0, i, pc, a;
+    for (i = 0; i < 64; i++) { pc = B[i]; if (!pc) continue; if (pc > 0) sc += VAL[pc] + PST[pc][i]; else { a = -pc; sc -= VAL[a] + PST[a][(7 - (i >> 3)) * 8 + (i & 7)]; } }
+    return side === 1 ? sc : -sc;
+  }
+  function order(ms) {
+    var i, m, p, v;
+    for (i = 0; i < ms.length; i++) { m = ms[i]; v = B[m.t]; p = B[m.f]; m.sc = (v ? 10 * VAL[v < 0 ? -v : v] - VAL[p < 0 ? -p : p] / 10 : 0) + (m.pr ? 800 : 0) + (m.ep ? 900 : 0); }
+    ms.sort(function (x, y) { return y.sc - x.sc; });
+  }
+  function qs(alpha, beta, d) {
+    nodes++; var st = evaluate(), ms, i, u, sc;
+    if (d <= 0 || nodes > nodeLimit) return st;
+    if (st >= beta) return st; if (st > alpha) alpha = st;
+    ms = legal(side, true); order(ms);
+    for (i = 0; i < ms.length; i++) { u = make(ms[i]); sc = -qs(-beta, -alpha, d - 1); unmake(u); if (sc >= beta) return sc; if (sc > alpha) alpha = sc; }
+    return alpha;
+  }
+  function ab(depth, alpha, beta, ply) {
+    nodes++;
+    if (depth <= 0) return qs(alpha, beta, qd);
+    var ms = legal(side, false), i, u, sc;
+    if (!ms.length) return inCheck(side) ? -30000 + ply : 0;
+    if (nodes > nodeLimit) return evaluate();
+    order(ms);
+    for (i = 0; i < ms.length; i++) { u = make(ms[i]); sc = -ab(depth - 1, -beta, -alpha, ply + 1); unmake(u); if (sc >= beta) return sc; if (sc > alpha) alpha = sc; }
+    return alpha;
+  }
+  function think(level) {
+    var ms = legal(side, false), depth = [1, 2, 4][level], noise = [90, 10, 0][level], best = null, bs = -1e9, i, u, sc;
+    if (!ms.length) return null;
+    qd = [0, 2, 4][level]; nodes = 0; nodeLimit = [1e9, 120000, 220000][level]; order(ms);
+    for (i = 0; i < ms.length; i++) {
+      u = make(ms[i]);
+      sc = noise ? -ab(depth - 1, -1e9, 1e9, 1) + (Math.random() - 0.5) * 2 * noise : -ab(depth - 1, -1e9, -bs, 1);
+      unmake(u);
+      if (sc > bs) { bs = sc; best = ms[i]; }
+    }
+    return best;
+  }
+
+  /* ------------------------------------------------------------ game flow */
+  var cfg = TV.store.get('chess_cfg', { m: 0, l: 1, c: 0 });
+  if (!cfg || typeof cfg.m !== 'number') cfg = { m: 0, l: 1, c: 0 };
+  var mode = 'menu', row = 0, curR = 6, curC = 4, sel = -1, targets = [], status = '', over = '', busy = false, anim = null, last = null, hint = null, hintT = 0, promo = null, promoI = 0, t = 0, lastText = '', checkSq = -1;
+  function human() { return cfg.m === 0 ? (cfg.c === 0 ? 1 : -1) : 0; }
+  function flip() { return cfg.m === 0 && cfg.c === 1; }
+  function sqName(i) { return 'abcdefgh'.charAt(i & 7) + (8 - (i >> 3)); }
+  function toSq(sr, sc) { return flip() ? (7 - sr) * 8 + (7 - sc) : sr * 8 + sc; }
+  function insufficient() {
+    var i, n = 0, a;
+    for (i = 0; i < 64; i++) { a = B[i] < 0 ? -B[i] : B[i]; if (a === 0 || a === 6) continue; if (a === 1 || a === 4 || a === 5) return false; n++; }
+    return n <= 1;
+  }
+  function newGame() {
+    setup(); sel = -1; targets = []; over = ''; busy = false; anim = null; last = null; hint = null; promo = null; lastText = ''; checkSq = -1;
+    curR = 6; curC = 4; mode = 'play'; TV.store.set('chess_cfg', cfg); refresh(); if (human() && side !== human()) aiSoon();
+  }
+  function refresh() {
+    var ms = legal(side, false), chk = inCheck(side), k = key(), n = 0, i, who = side === 1 ? 'White' : 'Black';
+    checkSq = chk ? kingSq(side) : -1;
+    for (i = 0; i < keys.length; i++) if (keys[i] === k) n++;
+    if (!ms.length) { over = chk ? 'Checkmate! ' + (side === 1 ? 'Black' : 'White') + ' wins' : 'Stalemate - draw'; mode = 'end'; TV.beep(chk ? 220 : 330, 0.5, 'triangle', 0.1); setTimeout(function () { TV.beep(chk ? 330 : 330, 0.5, 'triangle', 0.1); }, 250); }
+    else if (hm >= 100) { over = 'Draw (50 moves)'; mode = 'end'; }
+    else if (n >= 3) { over = 'Draw (repeated 3 times)'; mode = 'end'; }
+    else if (insufficient()) { over = 'Draw (not enough pieces)'; mode = 'end'; }
+    status = chk ? who + ' is in check!' : who + ' to move';
+  }
+  function say(m) { var a = B[m.t] < 0 ? -B[m.t] : B[m.t]; return (m.ca ? (m.t > m.f ? 'O-O' : 'O-O-O') : LETTER[a] + sqName(m.f) + '-' + sqName(m.t)) + (m.pr ? '=' + LETTER[m.pr] : ''); }
+  function doMove(m) {
+    var txt = say(m), cap = B[m.t] || m.ep, pc = B[m.f], u = make(m);
+    hist.push({ u: u, txt: txt }); keys.push(key()); last = m; lastText = txt; sel = -1; targets = []; hint = null;
+    anim = { f: m.f, t: m.t, pc: pc, tt: 0 };
+    TV.beep(cap ? 300 : 520, 0.08, cap ? 'square' : 'triangle', 0.09);
+    refresh();
+    if (mode === 'play' && checkSq >= 0) setTimeout(function () { TV.beep(880, 0.15, 'square', 0.08); }, 120);
+    if (mode === 'play' && human() && side !== human()) aiSoon();
+  }
+  function aiSoon() {
+    busy = true;
+    setTimeout(function () {
+      var m = think(cfg.l);
+      busy = false; if (mode !== 'play' || !m) return; doMove(m);
+    }, 450);
+  }
+  function undo() {
+    if (busy || !hist.length) return;
+    var n = 0;
+    do { var h = hist.pop(); unmake(h.u); keys.pop(); n++; } while (human() && side !== human() && hist.length);
+    mode = 'play'; over = ''; sel = -1; targets = []; anim = null; hint = null; promo = null; last = hist.length ? hist[hist.length - 1].u.m : null; lastText = hist.length ? hist[hist.length - 1].txt : '';
+    refresh(); TV.beep(400, 0.08, 'triangle', 0.08);
+  }
+  function pick() {
+    var i = toSq(curR, curC), pc = B[i], m, j, cand = [];
+    if (sel >= 0) {
+      for (j = 0; j < targets.length; j++) if (targets[j].t === i) cand.push(targets[j]);
+      if (cand.length) {
+        if (cand[0].pr) { promo = { f: sel, t: i, list: cand }; promoI = 0; return; }
+        doMove(cand[0]); return;
+      }
+    }
+    if (pc && pc * side > 0) {
+      sel = i; targets = []; var all = legal(side, false);
+      for (j = 0; j < all.length; j++) if (all[j].f === i) targets.push(all[j]);
+      if (!targets.length) { sel = -1; TV.beep(160, 0.1, 'sawtooth', 0.06); } else TV.beep(660, 0.04, 'triangle', 0.07);
+    } else { sel = -1; targets = []; }
+  }
+  var PRO = [5, 4, 3, 2];
+  TV.on(function (type, key, rep) {
+    if (type !== 'down') return;
+    if (mode === 'menu') {
+      if (key === 'back') { TV.exit(); return; }
+      if (key === 'up') row = (row + 3) % 4; else if (key === 'down') row = (row + 1) % 4;
+      else if (key === 'left' || key === 'right') {
+        var d = key === 'left' ? -1 : 1;
+        if (row === 0) cfg.m = cfg.m ? 0 : 1; else if (row === 1) cfg.l = (cfg.l + 3 + d) % 3; else if (row === 2) cfg.c = cfg.c ? 0 : 1;
+        TV.beep(500, 0.05, 'triangle', 0.07);
+      } else if (key === 'ok') { if (row === 3) newGame(); else row++; }
+      return;
+    }
+    if (mode === 'end') { if (key === 'ok') newGame(); else if (key === 'back') mode = 'menu'; else if (key === 'k1') undo(); return; }
+    if (busy) { if (key === 'back') { busy = false; mode = 'menu'; } return; }
+    if (promo) {
+      if (key === 'left') promoI = (promoI + 3) % 4; else if (key === 'right') promoI = (promoI + 1) % 4;
+      else if (key === 'back') promo = null;
+      else if (key === 'ok') { var p = promo; promo = null; for (var j = 0; j < p.list.length; j++) if (p.list[j].pr === PRO[promoI]) { doMove(p.list[j]); break; } }
+      return;
+    }
+    if (key === 'left') curC = (curC + 7) % 8; else if (key === 'right') curC = (curC + 1) % 8;
+    else if (key === 'up') curR = (curR + 7) % 8; else if (key === 'down') curR = (curR + 1) % 8;
+    else if (key === 'ok') pick();
+    else if (key === 'back') { if (sel >= 0) { sel = -1; targets = []; } else mode = 'menu'; }
+    else if (key === 'k1') undo();
+    else if (key === 'k2') { hint = think(2); hintT = 3; }
+  });
+  (function () {     /* on-screen buttons for touch screens */
+    var pad = document.getElementById('pad'); if (!pad) return;
+    var row2 = document.createElement('div'), defs = [['k1', 'Undo'], ['k2', 'Hint']];
+    function wire(b, k) {
+      function dn(e) { e.preventDefault(); TV.fire('down', k, false); }
+      function up(e) { e.preventDefault(); TV.fire('up', k, false); }
+      b.addEventListener('touchstart', dn, false); b.addEventListener('touchend', up, false); b.addEventListener('mousedown', dn, false); b.addEventListener('mouseup', up, false);
+    }
+    for (var d = 0; d < defs.length; d++) { var b = document.createElement('span'); b.className = 'pb'; b.style.fontSize = '12px'; b.appendChild(document.createTextNode(defs[d][1])); wire(b, defs[d][0]); row2.appendChild(b); }
+    pad.appendChild(row2);
+  })();
+  function update(dt) { t += dt; if (anim) { anim.tt += dt; if (anim.tt > 0.2) anim = null; } if (hintT > 0) { hintT -= dt; if (hintT <= 0) hint = null; } }
+
+  /* ------------------------------------------------------------ drawing */
+  function poly(pts) { var i; c.beginPath(); c.moveTo(pts[0], pts[1]); for (i = 2; i < pts.length; i += 2) c.lineTo(pts[i], pts[i + 1]); c.closePath(); c.fill(); c.stroke(); }
+  function circ(x, y, r) { c.beginPath(); c.arc(x, y, r, 0, TAU); c.fill(); c.stroke(); }
+  function piece(tp, white, cx, cy, s) {
+    c.save(); c.translate(cx, cy); c.scale(s, s);
+    c.fillStyle = white ? '#fdfdfd' : '#3b3b46'; c.strokeStyle = white ? '#2d2d36' : '#0b0b10'; c.lineWidth = 2.4; c.lineJoin = 'round';
+    poly([-19, 24, 19, 24, 16, 15, -16, 15]);
+    if (tp === 1) { poly([-11, 15, -6, -2, 6, -2, 11, 15]); circ(0, -12, 8); }
+    else if (tp === 4) { poly([-11, 15, -9, -8, 9, -8, 11, 15]); poly([-14, -24, -8, -24, -8, -19, -3, -19, -3, -24, 3, -24, 3, -19, 8, -19, 8, -24, 14, -24, 14, -8, -14, -8]); }
+    else if (tp === 3) { poly([-11, 15, -5, -2, 5, -2, 11, 15]); c.beginPath(); c.ellipse(0, -13, 8, 12, 0, 0, TAU); c.fill(); c.stroke(); circ(0, -27, 3.5); c.beginPath(); c.moveTo(-3, -19); c.lineTo(3, -11); c.stroke(); }
+    else if (tp === 2) { poly([-15, 15, -12, 0, -5, -8, -12, -9, -4, -24, 3, -20, 8, -24, 11, -8, 15, 15]); c.fillStyle = white ? '#2d2d36' : '#f3f3f3'; circ(2, -15, 2.2); }
+    else if (tp === 5) { poly([-13, 15, -8, -8, 8, -8, 13, 15]); poly([-14, -8, -17, -24, -9, -14, -5, -27, 0, -15, 5, -27, 9, -14, 17, -24, 14, -8]); circ(-17, -26, 3); circ(-5, -29, 3); circ(5, -29, 3); circ(17, -26, 3); }
+    else { poly([-13, 15, -8, -8, 8, -8, 13, 15]); c.beginPath(); c.ellipse(0, -14, 10, 7, 0, 0, TAU); c.fill(); c.stroke(); poly([-2.5, -34, 2.5, -34, 2.5, -29, 8, -29, 8, -24, 2.5, -24, 2.5, -19, -2.5, -19, -2.5, -24, -8, -24, -8, -29, -2.5, -29]); }
+    c.restore();
+  }
+  function sqXY(i) { var r = i >> 3, cc = i & 7; if (flip()) { r = 7 - r; cc = 7 - cc; } return [X0 + cc * SQ, Y0 + r * SQ]; }
+  function drawBoard() {
+    var i, p, j, light, cur = toSq(curR, curC);
+    c.fillStyle = '#4a3320'; c.fillRect(X0 - 12, Y0 - 12, SQ * 8 + 24, SQ * 8 + 24);
+    for (i = 0; i < 64; i++) {
+      p = sqXY(i); light = ((i >> 3) + (i & 7)) % 2 === 0;
+      c.fillStyle = light ? '#f0d9b5' : '#b58863'; c.fillRect(p[0], p[1], SQ, SQ);
+      if (last && (i === last.f || i === last.t)) { c.fillStyle = 'rgba(255,230,0,0.38)'; c.fillRect(p[0], p[1], SQ, SQ); }
+      if (i === checkSq) { c.fillStyle = 'rgba(255,40,40,0.55)'; c.fillRect(p[0], p[1], SQ, SQ); }
+      if (i === sel) { c.fillStyle = 'rgba(60,200,90,0.55)'; c.fillRect(p[0], p[1], SQ, SQ); }
+      if (hint && (i === hint.f || i === hint.t)) { c.fillStyle = 'rgba(80,160,255,0.55)'; c.fillRect(p[0], p[1], SQ, SQ); }
+    }
+    c.font = 'bold 13px sans-serif'; c.fillStyle = '#e9d9b8'; c.textAlign = 'center'; c.textBaseline = 'middle';
+    for (i = 0; i < 8; i++) { var fl = flip(); c.fillText('abcdefgh'.charAt(fl ? 7 - i : i), X0 + i * SQ + SQ / 2, Y0 + SQ * 8 + 6); c.fillText(String(fl ? i + 1 : 8 - i), X0 - 6, Y0 + i * SQ + SQ / 2); }
+    for (i = 0; i < 64; i++) {
+      if (!B[i]) continue; if (anim && i === anim.t) continue;
+      p = sqXY(i); piece(B[i] < 0 ? -B[i] : B[i], B[i] > 0, p[0] + SQ / 2, p[1] + SQ / 2, SQ / 60 * 1.02);
+    }
+    if (anim) { var a = sqXY(anim.f), b = sqXY(anim.t), u = Math.min(1, anim.tt / 0.2); piece(anim.pc < 0 ? -anim.pc : anim.pc, anim.pc > 0, a[0] + (b[0] - a[0]) * u + SQ / 2, a[1] + (b[1] - a[1]) * u + SQ / 2, SQ / 60 * 1.02); }
+    for (j = 0; j < targets.length; j++) {
+      p = sqXY(targets[j].t); c.fillStyle = 'rgba(30,120,50,0.75)';
+      if (B[targets[j].t] || targets[j].ep) { c.strokeStyle = 'rgba(200,30,30,0.85)'; c.lineWidth = 5; c.strokeRect(p[0] + 3, p[1] + 3, SQ - 6, SQ - 6); }
+      else { c.beginPath(); c.arc(p[0] + SQ / 2, p[1] + SQ / 2, 9, 0, TAU); c.fill(); }
+    }
+    if (!promo && mode === 'play' && !busy) { p = sqXY(cur); c.strokeStyle = '#ffd21f'; c.lineWidth = 5; c.strokeRect(p[0] + 2, p[1] + 2, SQ - 4, SQ - 4); c.strokeStyle = '#7a5b00'; c.lineWidth = 1.5; c.strokeRect(p[0] + 5, p[1] + 5, SQ - 10, SQ - 10); }
+    if (promo) {
+      c.fillStyle = 'rgba(0,0,0,0.65)'; c.fillRect(X0, Y0 + 180, SQ * 8, 120); TV.text('Choose a piece', X0 + SQ * 4, Y0 + 206, 24, '#ffd21f', 'center');
+      for (j = 0; j < 4; j++) { var px = X0 + 90 + j * 80; if (j === promoI) { c.fillStyle = 'rgba(255,210,31,0.6)'; c.fillRect(px - 36, Y0 + 220, 72, 70); } piece(PRO[j], side === 1, px, Y0 + 255, 1); }
+    }
+  }
+  function panel() {
+    var x = 550, i, h, w = [], bl = [], cap, txt;
+    c.fillStyle = 'rgba(0,0,0,0.35)'; c.fillRect(x - 10, 20, 400, 500);
+    TV.text('Chess', x + 190, 62, 40, '#ffd21f', 'center');
+    TV.text(cfg.m === 0 ? 'You: ' + (cfg.c === 0 ? 'White' : 'Black') + ' vs Computer (' + LEVELS[cfg.l] + ')' : 'Two players', x + 190, 92, 18, '#fff', 'center');
+    TV.text(busy ? 'Computer is thinking...' : status, x + 190, 150, 30, side === 1 ? '#ffffff' : '#c9c9ff', 'center');
+    for (i = 0; i < hist.length; i++) { cap = hist[i].u.cap; if (cap) { if (cap > 0) w.push(cap); else bl.push(-cap); } }
+    w.sort(function (a, b) { return b - a; }); bl.sort(function (a, b) { return b - a; });
+    TV.text('White took:', x, 200, 16, '#fff', 'left'); for (i = 0; i < bl.length; i++) piece(bl[i], false, x + 100 + (i % 12) * 24 - 0, 196 + Math.floor(i / 12) * 24, 0.5);
+    TV.text('Black took:', x, 250, 16, '#fff', 'left'); for (i = 0; i < w.length; i++) piece(w[i], true, x + 100 + (i % 12) * 24, 246 + Math.floor(i / 12) * 24, 0.5);
+    TV.text(lastText ? 'Last move: ' + lastText : 'Move ' + (hist.length / 2 + 1 | 0), x + 190, 320, 24, '#ffd21f', 'center');
+    TV.text('Moves played: ' + hist.length, x + 190, 350, 18, '#fff', 'center');
+    TV.text('Arrows: cursor     OK: pick / put', x + 190, 420, 18, '#fff', 'center');
+    TV.text('1: Undo    2: Hint    Back: menu', x + 190, 448, 18, '#fff', 'center');
+    TV.text('Pawns turn into a Queen, Rook, Bishop or Knight', x + 190, 480, 14, '#ddd', 'center');
+  }
+  function menu() {
+    var rows = [['Play', cfg.m === 0 ? 'vs Computer' : 'Two Players'], ['Level', cfg.m === 0 ? LEVELS[cfg.l] : '-'], ['You play', cfg.m === 0 ? (cfg.c === 0 ? 'White' : 'Black') : '-']], i, y, f;
+    c.fillStyle = 'rgba(0,0,0,0.45)'; c.fillRect(550, 20, 380, 500);
+    TV.text('Chess', 740, 80, 52, '#ffd21f', 'center');
+    for (i = 0; i < 4; i++) {
+      y = 130 + i * 92; f = i === row;
+      c.fillStyle = f ? 'rgba(255,210,31,0.3)' : 'rgba(255,255,255,0.1)'; c.fillRect(570, y, 340, 80);
+      if (i < 3) { TV.text(rows[i][0], 740, y + 26, 18, '#ddd', 'center'); TV.text('◀  ' + rows[i][1] + '  ▶', 740, y + 62, 28, f ? '#ffd21f' : '#fff', 'center'); }
+      else TV.text('START', 740, y + 54, 38, f ? '#43c463' : '#fff', 'center');
+    }
+    TV.text('Up/Down + Left/Right, OK', 740, 505, 16, '#fff', 'center');
+  }
+  function draw() {
+    var g = c.createLinearGradient(0, 0, 0, H);
+    g.addColorStop(0, '#26324a'); g.addColorStop(1, '#141a2b'); c.fillStyle = g; c.fillRect(0, 0, W, H);
+    drawBoard();
+    if (mode === 'menu') menu(); else panel();
+    if (mode === 'end') {
+      c.fillStyle = 'rgba(0,0,0,0.6)'; c.fillRect(X0, Y0 + 170, SQ * 8, 140);
+      TV.text(over, X0 + SQ * 4, Y0 + 232, over.length > 22 ? 30 : 38, '#ffd21f', 'center'); TV.text('OK: new game   Back: menu   1: undo', X0 + SQ * 4, Y0 + 280, 20, '#fff', 'center');
+    }
+  }
+  setup(); refresh(); TV.loop(update, draw);
+})();
+</script>
+
+</body></html>

@@ -126,13 +126,14 @@ var TV3D = (function () {
   }
 
   /* ---- drawing a shape: queue its visible faces, flush() sorts and paints them ---- */
-  T.shape = function (shape, x, y, z, sx, sy, sz, color, emit, yaw) {
+  T.shape = function (shape, x, y, z, sx, sy, sz, color, emit, yaw, roll) {
     var col = parse(color), cs = 1, sn = 0, i, k;
     if (yaw) { cs = Math.cos(yaw); sn = Math.sin(yaw); }
     for (i = 0; i < shape.length; i++) {
       var f = shape[i], vs = [], vw = [];
       for (k = 0; k < f.length; k++) {
         var px = f[k][0] * sx, py = f[k][1] * sy, pz = f[k][2] * sz;
+        if (roll) { var rc = Math.cos(roll), rs = Math.sin(roll), qx = px * rc - py * rs; py = px * rs + py * rc; px = qx; }
         var wx = x + px * cs + pz * sn, wz = z - px * sn + pz * cs, wy = y + py;
         vw.push([wx, wy, wz]);
       }
@@ -151,11 +152,11 @@ var TV3D = (function () {
       faces.push({ d: d[2], v: vs, c: [col[0] * l, col[1] * l, col[2] * l] });
     }
   };
-  T.box = function (x, y, z, sx, sy, sz, color, emit, yaw) { T.shape(CUBE, x, y, z, sx, sy, sz, color, emit, yaw); };
-  T.pyramid = function (x, y, z, sx, sy, sz, color, emit, yaw) { T.shape(PYR, x, y, z, sx, sy, sz, color, emit, yaw); };
-  T.prismY = function (x, y, z, sx, sy, sz, color, emit, yaw) { T.shape(T.PY, x, y, z, sx, sy, sz, color, emit, yaw); };
-  T.prismX = function (x, y, z, sx, sy, sz, color, emit, yaw) { T.shape(T.PX, x, y, z, sx, sy, sz, color, emit, yaw); };
-  T.prismZ = function (x, y, z, sx, sy, sz, color, emit, yaw) { T.shape(T.PZ, x, y, z, sx, sy, sz, color, emit, yaw); };
+  T.box = function (x, y, z, sx, sy, sz, color, emit, yaw, roll) { T.shape(CUBE, x, y, z, sx, sy, sz, color, emit, yaw, roll); };
+  T.pyramid = function (x, y, z, sx, sy, sz, color, emit, yaw, roll) { T.shape(PYR, x, y, z, sx, sy, sz, color, emit, yaw, roll); };
+  T.prismY = function (x, y, z, sx, sy, sz, color, emit, yaw, roll) { T.shape(T.PY, x, y, z, sx, sy, sz, color, emit, yaw, roll); };
+  T.prismX = function (x, y, z, sx, sy, sz, color, emit, yaw, roll) { T.shape(T.PX, x, y, z, sx, sy, sz, color, emit, yaw, roll); };
+  T.prismZ = function (x, y, z, sx, sy, sz, color, emit, yaw, roll) { T.shape(T.PZ, x, y, z, sx, sy, sz, color, emit, yaw, roll); };
 
   T.flush = function () {
     faces.sort(function (a, b) { return b.d - a.d; });

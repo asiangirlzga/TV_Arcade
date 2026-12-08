@@ -1,0 +1,371 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Beach Buggy Racing</title>
+<style>
+  html,body{margin:0;height:100%;background:#0b1030;overflow:hidden;font-family:Arial,Helvetica,sans-serif;touch-action:none;-webkit-user-select:none;user-select:none}
+  #wrap{position:relative;width:100%;height:100%;display:-webkit-flex;display:flex;-webkit-align-items:center;align-items:center;-webkit-justify-content:center;justify-content:center}
+  canvas{display:block;background:#0b1030}
+  #toast{position:absolute;left:0;right:0;bottom:3%;text-align:center;color:#cfd6ff;font-size:18px;text-shadow:0 1px 3px #000;pointer-events:none;opacity:0;-webkit-transition:opacity .4s;transition:opacity .4s}
+  #pad{position:absolute;left:0;right:0;bottom:0;display:none;padding:12px;box-sizing:border-box;pointer-events:none;-webkit-justify-content:space-between;justify-content:space-between;-webkit-align-items:flex-end;align-items:flex-end}
+  .touch #pad{display:-webkit-flex;display:flex}
+  .pb{pointer-events:auto;width:68px;height:68px;border-radius:50%;background:rgba(255,255,255,.2);border:2px solid rgba(255,255,255,.45);color:#fff;font-size:24px;line-height:64px;text-align:center;margin:4px;display:inline-block;-webkit-tap-highlight-color:transparent}
+  .pb.on{background:rgba(255,255,255,.5)}
+  #exit{position:absolute;right:8px;top:6px;color:#fff;background:rgba(0,0,0,.35);border-radius:6px;padding:6px 10px;font-size:15px;display:none}
+  .touch #exit{display:block}
+</style></head>
+<body><div id="wrap">
+  <canvas id="c" width="960" height="540"></canvas>
+  <div id="toast"></div>
+  <div id="exit">Menu</div>
+  <div id="pad"><div><span class="pb" data-k="left">&#9664;</span><span class="pb" data-k="right">&#9654;</span></div>
+  <div><span class="pb" data-k="up">&#9650;</span><span class="pb" data-k="down">&#9660;</span><span class="pb" data-k="ok">OK</span><span class="pb" id="vw" data-k="view" style="display:none">2D/3D</span></div></div>
+</div>
+<script>
+'use strict';
+/* ---------- TV: input, loop, audio, helpers ---------- */
+var TV = (function () {
+  var T = {}, cv = document.getElementById('c'), handlers = [], held = {}, actx = null, muted = false;
+  T.cv = cv; T.ctx = cv.getContext('2d'); T.W = cv.width; T.H = cv.height; T.held = held; T.hint = "Up or OK: gas. Down: brake. Left\/Right: steer. 1: nitro. Back: menu.";
+
+  /* Turn any key (TV remote, keyboard, game pad app) into: left right up down ok back start */
+  function norm(e) {
+    var k = e.key, c = e.keyCode || e.which;
+    if (k === 'ArrowLeft' || c === 37 || c === 21 || k === 'a' || k === 'A') return 'left';
+    if (k === 'ArrowRight' || c === 39 || c === 22 || k === 'd' || k === 'D') return 'right';
+    if (k === 'ArrowUp' || c === 38 || c === 19 || k === 'w' || k === 'W') return 'up';
+    if (k === 'ArrowDown' || c === 40 || c === 20 || k === 's' || k === 'S') return 'down';
+    if (k === 'Enter' || c === 13 || c === 23 || k === ' ' || c === 32 || k === 'Select' || c === 96 || k === 'z' || k === 'Z') return 'ok';
+    if (k === 'Escape' || c === 27 || c === 8 || c === 4 || c === 461 || c === 10009 || c === 10182 || c === 97 || k === 'GoBack' || k === 'BrowserBack') return 'back';
+    if (k === '1' || c === 403 || k === 'q' || k === 'Q') return 'k1';
+    if (k === '2' || c === 405) return 'k2';
+    if (k === '3' || c === 404 || k === 'e' || k === 'E') return 'k3';
+    if (k === '4' || c === 406 || k === 'h' || k === 'H') return 'k4';
+    if (k === 'v' || k === 'V') return 'view';
+    if (k === 'p' || k === 'P' || c === 80 || c === 108 || c === 415 || c === 179) return 'start';
+    return '';
+  }
+  function fire(type, key, rep) {
+    if (type === 'down') { if (!rep) held[key] = true; } else held[key] = false;
+    for (var i = 0; i < handlers.length; i++) { try { handlers[i](type, key, !!rep); } catch (err) { if (window.console) console.error(err); } }
+  }
+  T.on = function (fn) { handlers.push(fn); };
+  T.fire = fire;
+  /* Absolute pen from the phone's Pen Pad: x,y in canvas pixels, down = pen touching, f = pressure 0..1 */
+  var penFns = []; T.penAware = false;
+  T.onPen = function (fn) { T.penAware = true; penFns.push(fn); };
+  T.firePen = function (nx, ny, isDown, f) {
+    var e = { x: Math.max(0, Math.min(1, nx)) * T.W, y: Math.max(0, Math.min(1, ny)) * T.H, down: !!isDown, f: f || 0 };
+    for (var i = 0; i < penFns.length; i++) { try { penFns[i](e); } catch (err) { if (window.console) console.error(err); } }
+  };
+  window.addEventListener('keydown', function (e) {
+    var k = norm(e); if (!k) return;
+    e.preventDefault(); fire('down', k, e.repeat);
+  }, false);
+  window.addEventListener('keyup', function (e) {
+    var k = norm(e); if (!k) return;
+    e.preventDefault(); fire('up', k, false);
+  }, false);
+
+  /* Touch pad for phones and tablets */
+  window.addEventListener('touchstart', function () { document.documentElement.className = 'touch'; T.fit(); }, false);
+  var btns = document.querySelectorAll('.pb');
+  for (var i = 0; i < btns.length; i++) (function (b) {
+    var k = b.getAttribute('data-k');
+    function on(e) { e.preventDefault(); b.className = 'pb on'; fire('down', k, false); }
+    function off(e) { e.preventDefault(); b.className = 'pb'; fire('up', k, false); }
+    b.addEventListener('touchstart', on, false); b.addEventListener('touchend', off, false); b.addEventListener('touchcancel', off, false);
+    b.addEventListener('mousedown', on, false); b.addEventListener('mouseup', off, false); b.addEventListener('mouseleave', off, false);
+  })(btns[i]);
+  document.getElementById('exit').addEventListener('click', function () { T.exit(); }, false);
+
+  T.exit = function () { window.location.href = 'index.html'; };
+
+  /* Scale the 960x540 canvas to fit the screen */
+  T.fit = function () {
+    var r = Math.min(window.innerWidth / T.W, window.innerHeight / T.H);
+    cv.style.width = Math.floor(T.W * r) + 'px'; cv.style.height = Math.floor(T.H * r) + 'px';
+  };
+  window.addEventListener('resize', T.fit, false); T.fit();
+
+
+  /* 2D / 3D view: ?v=2d or ?v=3d, remembered, default 3d. Press V (or the 2D/3D pad button) to switch. */
+  T.view = function () {
+    var m = /[?&]v=(2d|3d)/.exec(window.location.search);
+    if (m) return m[1];
+    return T.store.get('view', '3d') === '2d' ? '2d' : '3d';
+  };
+  T.dual = false;
+  T.pick = function (d2, d3) {
+    T.dual = true; var vw = document.getElementById('vw'); if (vw) vw.style.display = '';
+    return function () { if (T.view() === '2d') d2(); else d3(); };
+  };
+  T.on(function (type, key) {
+    if (type !== 'down' || key !== 'view' || !T.dual) return;
+    var n = T.view() === '2d' ? '3d' : '2d'; T.store.set('view', n);
+    if (window.history && history.replaceState) { try { history.replaceState(null, '', window.location.pathname); } catch (e) { /* ignore */ } }
+    T.toast('View: ' + n.toUpperCase(), 1500);
+  });
+
+  T.loop = function (update, draw) {
+    var last = 0;
+    function frame(now) {
+      if (!last) last = now;
+      var dt = Math.min(0.05, Math.max(0, (now - last) / 1000)); last = now;
+      update(dt); draw();
+      window.requestAnimationFrame(frame);
+    }
+    window.requestAnimationFrame(frame);
+  };
+
+  T.toast = function (msg, ms) {
+    var el = document.getElementById('toast'); el.textContent = msg; el.style.opacity = 1;
+    clearTimeout(T._tt); T._tt = setTimeout(function () { el.style.opacity = 0; }, ms || 4000);
+  };
+
+  T.store = {
+    get: function (k, d) { try { var v = window.localStorage.getItem('tvarcade_' + k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } },
+    set: function (k, v) { try { window.localStorage.setItem('tvarcade_' + k, JSON.stringify(v)); } catch (e) { /* ignore */ } }
+  };
+
+  T.ac = function () { try { if (!actx) actx = new (window.AudioContext || window.webkitAudioContext)(); return actx; } catch (e) { return null; } };
+  T.setMuted = function (m) { muted = !!m; };
+  T.isMuted = function () { return muted; };
+  T.beep = function (freq, dur, type, vol, slide) {
+    if (muted) return;
+    try {
+      if (!actx) actx = new (window.AudioContext || window.webkitAudioContext)();
+      var t = actx.currentTime, o = actx.createOscillator(), g = actx.createGain();
+      o.type = type || 'square'; o.frequency.setValueAtTime(freq, t);
+      if (slide) o.frequency.linearRampToValueAtTime(slide, t + dur);
+      g.gain.setValueAtTime(vol || 0.1, t); g.gain.linearRampToValueAtTime(0, t + dur);
+      o.connect(g); g.connect(actx.destination); o.start(t); o.stop(t + dur);
+    } catch (e) { /* no audio */ }
+  };
+
+  /* Text with a dark outline so it reads on any background */
+  T.text = function (s, x, y, size, color, align) {
+    var c = T.ctx; c.font = 'bold ' + size + 'px Arial, Helvetica, sans-serif'; c.textAlign = align || 'center'; c.textBaseline = 'middle';
+    c.lineWidth = Math.max(3, size / 6); c.strokeStyle = 'rgba(8,12,40,.85)'; c.lineJoin = 'round'; c.strokeText(s, x, y);
+    c.fillStyle = color || '#fff'; c.fillText(s, x, y);
+  };
+  T.panel = function (title, lines, accent) {
+    var c = T.ctx; c.fillStyle = 'rgba(8,12,40,.72)'; c.fillRect(0, 0, T.W, T.H);
+    T.text(title, T.W / 2, T.H * 0.30, 64, accent || '#ffd21f');
+    for (var i = 0; i < lines.length; i++) T.text(lines[i], T.W / 2, T.H * 0.46 + i * 38, 26, '#dfe5ff');
+  };
+  T.rnd = function (a, b) { return a + Math.random() * (b - a); };
+  T.clamp = function (v, a, b) { return Math.max(a, Math.min(b, v)); };
+
+  window.setTimeout(function () { T.toast(T.hint, 6000); }, 600);
+  return T;
+})();
+</script>
+<script>
+(function () {
+  var c = TV.ctx, W = TV.W, H = TV.H, TAU = Math.PI * 2;
+  /* ---- pseudo-3D road engine ---- */
+  var HZ = 190, NR = 120, K = 20, CELL = 20, CS = 0.00022, RWB = 470, TMIN = 0.06, STR = 16, RH = 3;
+  var crv = [], TL = 0, rows = [], crvLoop = true;
+  (function () { var i; for (i = 0; i < NR; i++) rows.push({ y: 0, w: 0, cx: 0, t: 0, d: 0 }); RH = (H - HZ) * (1 - TMIN) / NR + 1; })();
+  function buildTrack(secs, loop) {
+    var raw = [], i, j, a, s, n; crvLoop = loop;
+    for (i = 0; i < secs.length; i++) for (j = 0; j < secs[i][0]; j++) raw.push(secs[i][1]);
+    n = raw.length; crv = [];
+    for (i = 0; i < n; i++) { s = 0; for (j = -5; j <= 5; j++) { a = i + j; if (loop) a = ((a % n) + n) % n; else a = Math.max(0, Math.min(n - 1, a)); s += raw[a]; } crv.push(s / 11); }
+    TL = n * CELL;
+  }
+  function cAt(z) { var i = Math.floor(z / CELL), n = crv.length; if (crvLoop) i = ((i % n) + n) % n; else { if (i < 0) i = 0; if (i >= n) return 0; } return crv[i]; }
+  function rowsBuild(pos, px) {
+    var i, t, d, pd = 0, lo = 0, dd = 0, r;
+    for (i = 0; i < NR; i++) {
+      t = 1 - i * (1 - TMIN) / NR; d = K * (1 / t - 1);
+      dd += cAt(pos + d) * (d - pd) * CS; lo += dd * (d - pd); pd = d;
+      r = rows[i]; r.t = t; r.d = d; r.w = RWB * t; r.y = HZ + (H - HZ) * t; r.cx = W / 2 + (lo - px) * r.w;
+    }
+  }
+  function drawRoad(th, pos) {
+    var i, r, st, y, w, cx, g = c.createLinearGradient(0, 0, 0, HZ);
+    g.addColorStop(0, th.s1); g.addColorStop(1, th.s2); c.fillStyle = g; c.fillRect(0, 0, W, HZ + 2);
+    if (th.bg) th.bg();
+    c.fillStyle = th.g1; c.fillRect(0, HZ, W, H - HZ);
+    for (i = NR - 1; i >= 0; i--) {
+      r = rows[i]; st = (Math.floor((pos + r.d) / STR) & 1); y = r.y - RH + 1; w = r.w; cx = r.cx;
+      c.fillStyle = st ? th.g1 : th.g2; c.fillRect(0, y, W, RH);
+      c.fillStyle = st ? th.m1 : th.m2; c.fillRect(cx - w * 1.1, y, w * 2.2, RH);
+      c.fillStyle = st ? th.r1 : th.r2; c.fillRect(cx - w, y, w * 2, RH);
+      if (th.dash && st) { c.fillStyle = th.dash; c.fillRect(cx - w * 0.014, y, w * 0.028, RH); }
+    }
+    g = c.createLinearGradient(0, HZ, 0, HZ + 55); g.addColorStop(0, th.fog); g.addColorStop(1, 'rgba(255,255,255,0)'); c.fillStyle = g; c.fillRect(0, HZ, W, 55);
+  }
+  function proj(dz, lx) {
+    var t = 1 / (1 + dz / K), i, r; if (t < TMIN + 0.006 || t > 1) return null;
+    i = Math.floor((1 - t) * NR / (1 - TMIN)); if (i < 0) i = 0; if (i >= NR) i = NR - 1; r = rows[i];
+    return { x: r.cx + lx * r.w, y: r.y, w: r.w, t: t };
+  }
+  function rrect(x, y, w, h, r) { c.beginPath(); c.moveTo(x + r, y); c.lineTo(x + w - r, y); c.quadraticCurveTo(x + w, y, x + w, y + r); c.lineTo(x + w, y + h - r); c.quadraticCurveTo(x + w, y + h, x + w - r, y + h); c.lineTo(x + r, y + h); c.quadraticCurveTo(x, y + h, x, y + h - r); c.lineTo(x, y + r); c.quadraticCurveTo(x, y, x + r, y); c.closePath(); }
+  function ell(x, y, rx, ry) { c.beginPath(); c.ellipse(x, y, rx, ry, 0, 0, TAU); c.fill(); }
+  /* rear view of a car, wpx = pixel width, y = ground line */
+  function drawCar(x, y, wpx, body, dark, brake, kind, tilt) {
+    var u = wpx / 100; c.save(); c.translate(x, y); c.rotate(tilt || 0); c.scale(u, u);
+    c.fillStyle = 'rgba(0,0,0,0.3)'; ell(0, 2, 58, 9);
+    c.fillStyle = '#1b1b1b'; c.fillRect(-54, -36, 20, 36); c.fillRect(34, -36, 20, 36); c.fillStyle = '#444'; c.fillRect(-50, -32, 12, 6); c.fillRect(38, -32, 12, 6);
+    c.fillStyle = body; rrect(-44, -52, 88, 38, 9); c.fill();
+    c.fillStyle = dark; rrect(-40, -30, 80, 10, 4); c.fill();
+    if (kind === 'buggy') {
+      c.strokeStyle = '#ddd'; c.lineWidth = 5; c.beginPath(); c.moveTo(-36, -52); c.lineTo(-28, -88); c.lineTo(28, -88); c.lineTo(36, -52); c.stroke();
+      c.beginPath(); c.moveTo(-28, -70); c.lineTo(28, -70); c.stroke();
+      c.fillStyle = '#ffd9b0'; c.beginPath(); c.arc(0, -76, 10, 0, TAU); c.fill(); c.fillStyle = '#e53935'; c.fillRect(-11, -88, 22, 7);
+    } else {
+      c.fillStyle = dark; rrect(-32, -80, 64, 32, 10); c.fill(); c.fillStyle = '#bfe3f5'; rrect(-26, -76, 52, 20, 6); c.fill();
+      c.fillStyle = dark; c.fillRect(-48, -86, 96, 7); c.fillRect(-40, -80, 7, 30); c.fillRect(33, -80, 7, 30);
+    }
+    c.fillStyle = brake ? '#ff3030' : '#a21818'; c.fillRect(-40, -46, 16, 9); c.fillRect(24, -46, 16, 9);
+    if (brake) { c.fillStyle = 'rgba(255,40,40,0.35)'; ell(-32, -42, 22, 14); ell(32, -42, 22, 14); }
+    c.restore();
+  }
+  var LV = [{ n: 'Easy', s: 0.80 }, { n: 'Medium', s: 0.89 }, { n: 'Hard', s: 0.97 }];
+  var cfg = TV.store.get('bb_cfg', { l: 1 }); if (!cfg || typeof cfg.l !== 'number' || cfg.l < 0 || cfg.l > 2) cfg = { l: 1 };
+  var best = TV.store.get('bb_best', 0), MAXS = 95, LAPS = 3, PZ = 7, NOPP = 5;
+  var SECS = [[20, 0], [8, 0.9], [14, 0], [10, -1.3], [12, 0], [9, 1.5], [10, 0], [8, -1], [14, 0], [7, 1.7], [6, 0], [10, -1.1], [12, 0], [12, 0.8], [9, 0]];
+  buildTrack(SECS, true);
+  var mode = 'title', t = 0, cd = 0, p, opps = [], items = [], scen = [], parts = [], shake = 0, bgx = 0, msg = '', msgT = 0, result = null, newBest = false;
+  var OC = ['#e53935', '#8e24aa', '#43a047', '#fb8c00', '#00acc1'], ON = ['Rex', 'Coco', 'Pip', 'Max', 'Zed'];
+  function hash(a, b) { var h = Math.sin(a * 127.1 + b * 311.7) * 43758.5453; return h - Math.floor(h); }
+  (function () { var i, s; for (i = 0; i < TL / CELL; i++) for (s = -1; s <= 1; s += 2) { if (hash(i, s) < 0.5) scen.push({ z: i * CELL, lx: s * (1.45 + hash(i + 9, s) * 2.4), k: hash(i + 3, s) < 0.78 ? 0 : (hash(i + 5, s) < 0.5 ? 1 : 2) }); } })();
+  function wrapD(z, ref) { var d = (((z - ref) % TL) + TL) % TL; return d > TL / 2 ? d - TL : d; }
+  function init() {
+    var i, lx = [-0.6, 0.6, -0.2, 0.3, 0]; p = { zt: 0, spd: 0, px: 0, pxv: 0, boost: 0, ch: 1, hit: 0, time: 0, brake: false, done: false };
+    opps = []; for (i = 0; i < NOPP; i++) opps.push({ zt: 14 + i * 13, lx: lx[i], tl: lx[i], spd: 0, k: 0.94 + Math.random() * 0.08, col: OC[i], name: ON[i], tt: Math.random() * 2, fin: 0 });
+    items = []; for (i = 0; i < Math.floor(TL / 380); i++) items.push({ z: 220 + i * 380, lx: (hash(i, 7) - 0.5) * 1.5, on: true, t: 0 });
+    parts = []; result = null; newBest = false; mode = 'count'; cd = 3; msg = ''; msgT = 0; shake = 0;
+  }
+  function rank() { var i, r = 1; for (i = 0; i < opps.length; i++) if (opps[i].zt > p.zt) r++; return r; }
+  function sfx(a, b, ty, v) { TV.beep(a, b, ty || 'square', v || 0.07); }
+  function say(s) { msg = s; msgT = 1.6; }
+  TV.on(function (type, key) {
+    if (type !== 'down') return;
+    if (mode === 'title') { if (key === 'left') cfg.l = (cfg.l + 2) % 3; else if (key === 'right') cfg.l = (cfg.l + 1) % 3; else if (key === 'ok' || key === 'start') { TV.store.set('bb_cfg', cfg); init(); } else if (key === 'back') TV.exit(); return; }
+    if (key === 'back') { mode = 'title'; return; }
+    if (mode === 'done') { if (key === 'ok') init(); return; }
+    if (key === 'k1' && mode === 'race' && p.ch > 0 && p.boost <= 0) { p.ch--; p.boost = 2.2; sfx(300, 0.4, 'sawtooth', 0.08); shake = 0.3; say('NITRO!'); }
+  });
+  function update(dt) {
+    var i, o, it, d, c0, sf, steer, gas, cap, tg, g, gap;
+    t += dt; if (msgT > 0) msgT -= dt; if (shake > 0) shake -= dt;
+    for (i = parts.length - 1; i >= 0; i--) { parts[i].x += parts[i].vx * dt; parts[i].y += parts[i].vy * dt; parts[i].vy += 400 * dt; parts[i].l -= dt; if (parts[i].l <= 0) parts.splice(i, 1); }
+    if (mode === 'title') { p = p || { zt: 0, spd: 0, px: 0 }; p.zt += 40 * dt; return; }
+    if (mode === 'count') { var pc = Math.ceil(cd); cd -= dt; if (Math.ceil(cd) !== pc && cd > 0) sfx(500, 0.12); if (cd <= 0) { mode = 'race'; sfx(900, 0.4, 'square', 0.1); say('GO!'); } }
+    /* player */
+    gas = (TV.held.up || TV.held.ok) && mode === 'race' || (mode === 'done'); p.brake = !!TV.held.down && mode === 'race';
+    c0 = cAt(p.zt); sf = Math.min(1.4, p.spd / MAXS); if (p.boost > 0) p.boost -= dt;
+    cap = MAXS * (p.boost > 0 ? 1.5 : 1); if (Math.abs(p.px) > 1.12) cap = MAXS * 0.38;
+    if (mode === 'done') gas = false;
+    if (gas) p.spd += (cap - p.spd) * dt * (p.boost > 0 ? 2.2 : 0.7); else if (p.brake) p.spd -= 130 * dt; else p.spd -= 16 * dt;
+    if (p.spd > cap) p.spd -= (p.spd - cap) * dt * 1.5; if (p.spd < 0) p.spd = 0;
+    steer = (TV.held.right ? 1 : 0) - (TV.held.left ? 1 : 0); if (mode !== 'race') steer = 0;
+    p.pxv += ((steer * (0.5 + 1.7 * sf)) - p.pxv) * Math.min(1, dt * 9); p.px += p.pxv * dt - c0 * sf * dt * 1.0 * (p.spd > 5 ? 1 : 0);
+    if (Math.abs(p.px) > 1.12 && p.spd > 20) { shake = Math.max(shake, 0.05); if (Math.random() < 0.5) parts.push({ x: W / 2 + (Math.random() - 0.5) * 120, y: 440, vx: (Math.random() - 0.5) * 200, vy: -80 - Math.random() * 120, l: 0.4, c: '#f2d49b' }); }
+    if (p.px > 2.4) { p.px = 2.4; p.spd *= 0.97; } if (p.px < -2.4) { p.px = -2.4; p.spd *= 0.97; }
+    p.zt += p.spd * dt; if (mode === 'race') p.time += dt; bgx -= c0 * p.spd * dt * 0.05;
+    if (p.hit > 0) p.hit -= dt;
+    /* rivals */
+    for (i = 0; i < opps.length; i++) {
+      o = opps[i]; gap = o.zt - p.zt; g = 1;
+      if (gap > 260) g = 0.9; else if (gap < -160) g = 1.1; if (gap < -500) g = 1.18;
+      tg = mode === 'count' ? 0 : MAXS * LV[cfg.l].s * o.k * g * (1 - 0.1 * Math.abs(cAt(o.zt)));
+      o.spd += (tg - o.spd) * dt * 0.9; o.zt += o.spd * dt; o.tt -= dt;
+      if (o.tt <= 0) { o.tt = 1.2 + Math.random() * 2; o.tl = (Math.random() - 0.5) * 1.6; }
+      o.lx += (o.tl - o.lx) * dt * 1.2;
+      d = wrapD(o.zt, p.zt) ; if (mode === 'race' && Math.abs(d) < 8 && Math.abs(o.lx - p.px) < 0.34 && p.hit <= 0) {
+        p.hit = 0.8; if (d < 0 || o.spd < p.spd) { p.spd *= 0.72; } else { o.spd *= 0.9; } shake = 0.3; p.px += (p.px >= o.lx ? 1 : -1) * 0.18; sfx(120, 0.15, 'sawtooth', 0.1);
+        for (g = 0; g < 8; g++) parts.push({ x: W / 2, y: 410, vx: (Math.random() - 0.5) * 300, vy: -Math.random() * 200, l: 0.5, c: '#fff' });
+      }
+      if (!o.fin && o.zt >= LAPS * TL) o.fin = p.time || 1;
+    }
+    /* item boxes */
+    for (i = 0; i < items.length; i++) {
+      it = items[i]; if (!it.on) { it.t -= dt; if (it.t <= 0) it.on = true; continue; }
+      d = wrapD(it.z, p.zt); if (mode === 'race' && Math.abs(d) < 8 && Math.abs(it.lx - p.px) < 0.36) { it.on = false; it.t = 5; if (p.ch < 3) { p.ch++; say('+1 NITRO'); } else say('Nitro full'); sfx(800, 0.15, 'triangle', 0.1); sfx(1100, 0.2, 'triangle', 0.08); }
+    }
+    if (mode === 'race' && p.zt >= LAPS * TL) {
+      mode = 'done'; result = { r: rank(), time: p.time }; if (!best || p.time < best) { best = p.time; newBest = true; TV.store.set('bb_best', best); }
+      sfx(700, 0.3, 'triangle', 0.1); setTimeout(function () { sfx(1000, 0.4, 'triangle', 0.1); }, 200);
+    }
+  }
+  function palm(x, y, h) {
+    c.fillStyle = '#7a5230'; c.beginPath(); c.moveTo(x - h * 0.04, y); c.lineTo(x + h * 0.04, y); c.lineTo(x + h * 0.02, y - h); c.lineTo(x - h * 0.02, y - h); c.fill();
+    c.fillStyle = '#2e9e44'; var a, k; for (k = 0; k < 6; k++) { a = k * 1.05 + 0.2; c.beginPath(); c.moveTo(x, y - h); c.quadraticCurveTo(x + Math.cos(a) * h * 0.4, y - h - h * 0.35 + Math.sin(a) * h * 0.1, x + Math.cos(a) * h * 0.55, y - h + h * 0.2 + Math.sin(a) * h * 0.1); c.quadraticCurveTo(x + Math.cos(a) * h * 0.3, y - h - h * 0.1, x, y - h); c.fill(); }
+  }
+  function drawScene() {
+    var cam = p.zt - PZ, list = [], i, o, it, s, d, pp, th, x;
+    th = { s1: '#39a8ef', s2: '#bde8ff', g1: '#f2d49b', g2: '#ebc98a', m1: '#e53935', m2: '#fafafa', r1: '#6e6a66', r2: '#67635f', dash: '#fff', fog: 'rgba(200,235,255,0.9)', pos: cam,
+      bg: function () {
+        c.fillStyle = '#fff6b0'; c.beginPath(); c.arc(760 + (bgx % 1000) * 0.0, 70, 36, 0, TAU); c.fill(); c.fillStyle = 'rgba(255,246,176,0.3)'; c.beginPath(); c.arc(760, 70, 58, 0, TAU); c.fill();
+        c.fillStyle = 'rgba(255,255,255,0.85)'; var k, cx; for (k = 0; k < 5; k++) { cx = (((k * 260 + bgx) % 1300) + 1300) % 1300 - 170; ell(cx, 50 + (k % 3) * 28, 70, 17); ell(cx + 38, 42 + (k % 3) * 28, 44, 17); }
+        c.fillStyle = '#1e90d6'; c.fillRect(0, HZ - 30, W, 30); c.fillStyle = 'rgba(255,255,255,0.45)'; for (k = 0; k < 18; k++) c.fillRect((((k * 83 + bgx * 1.5) % 1000) + 1000) % 1000 - 20, HZ - 26 + (k % 4) * 6, 34, 2);
+      } };
+    rowsBuild(cam, p.px); drawRoad(th, cam);
+    for (i = 0; i < scen.length; i++) { s = scen[i]; d = ((((s.z - cam) % TL) + TL) % TL); if (d > 3 && d < 300) list.push({ dz: d, lx: s.lx, t: 's', o: s }); }
+    for (i = 0; i < items.length; i++) { it = items[i]; if (!it.on) continue; d = ((((it.z - cam) % TL) + TL) % TL); if (d > 3 && d < 300) list.push({ dz: d, lx: it.lx, t: 'i', o: it }); }
+    for (i = 0; i < opps.length; i++) { o = opps[i]; d = wrapD(o.zt, cam); if (d > 1 && d < 300) list.push({ dz: d, lx: o.lx, t: 'o', o: o }); }
+    d = ((((0 - cam) % TL) + TL) % TL); if (d > 3 && d < 300) list.push({ dz: d, lx: 0, t: 'a' });
+    list.sort(function (a, b) { return b.dz - a.dz; });
+    for (i = 0; i < list.length; i++) {
+      s = list[i]; pp = proj(s.dz, s.lx); if (!pp) continue;
+      if (s.t === 's') {
+        if (s.o.k === 0) palm(pp.x, pp.y, pp.w * 1.15); else if (s.o.k === 1) { c.fillStyle = '#7a7a7a'; ell(pp.x, pp.y - pp.w * 0.12, pp.w * 0.22, pp.w * 0.14); c.fillStyle = '#9a9a9a'; ell(pp.x - pp.w * 0.05, pp.y - pp.w * 0.17, pp.w * 0.14, pp.w * 0.08); }
+        else { c.fillStyle = '#fff'; c.fillRect(pp.x - pp.w * 0.012, pp.y - pp.w * 0.6, pp.w * 0.024, pp.w * 0.6); c.fillStyle = (Math.floor(s.o.z / 20) % 2) ? '#ff5252' : '#2979ff'; c.beginPath(); c.moveTo(pp.x - pp.w * 0.3, pp.y - pp.w * 0.46); c.quadraticCurveTo(pp.x, pp.y - pp.w * 0.78, pp.x + pp.w * 0.3, pp.y - pp.w * 0.46); c.fill(); }
+      } else if (s.t === 'i') {
+        var bb = Math.sin(t * 4 + s.o.z) * pp.w * 0.03; c.fillStyle = '#ffd21f'; rrect(pp.x - pp.w * 0.1, pp.y - pp.w * 0.26 + bb, pp.w * 0.2, pp.w * 0.2, pp.w * 0.03); c.fill(); c.strokeStyle = '#fff'; c.lineWidth = Math.max(1, pp.w * 0.015); c.stroke(); TV.text('?', pp.x, pp.y - pp.w * 0.16 + bb, Math.max(8, pp.w * 0.18), '#fff', 'center');
+      } else if (s.t === 'o') drawCar(pp.x, pp.y, pp.w * 0.34, s.o.col, '#222', false, 'buggy', 0);
+      else {
+        c.fillStyle = '#333'; c.fillRect(pp.x - pp.w * 1.22, pp.y - pp.w * 0.95, pp.w * 0.07, pp.w * 0.95); c.fillRect(pp.x + pp.w * 1.15, pp.y - pp.w * 0.95, pp.w * 0.07, pp.w * 0.95);
+        for (x = 0; x < 16; x++) { c.fillStyle = (x % 2) ? '#111' : '#fff'; c.fillRect(pp.x - pp.w * 1.22 + x * pp.w * 0.152, pp.y - pp.w * 0.95, pp.w * 0.152, pp.w * 0.16); c.fillStyle = (x % 2) ? '#fff' : '#111'; c.fillRect(pp.x - pp.w * 1.22 + x * pp.w * 0.152, pp.y - pp.w * 0.79, pp.w * 0.152, pp.w * 0.16); }
+      }
+    }
+    /* player */
+    var sx = (shake > 0 ? (Math.random() - 0.5) * 6 : 0), bob = Math.sin(t * 30) * (p.spd > 5 ? 1 : 0);
+    if (p.boost > 0) { c.fillStyle = 'rgba(255,170,40,0.85)'; c.beginPath(); c.moveTo(W / 2 - 18 + sx, 440); c.lineTo(W / 2 + sx, 440 + 40 + Math.random() * 30); c.lineTo(W / 2 + 18 + sx, 440); c.fill(); }
+    drawCar(W / 2 + sx, 446 + bob, 120, '#ffb300', '#6d4c00', p.brake, 'buggy', p.pxv * 0.05);
+    for (i = 0; i < parts.length; i++) { c.fillStyle = parts[i].c; c.globalAlpha = Math.min(1, parts[i].l * 3); c.fillRect(parts[i].x, parts[i].y, 5, 5); } c.globalAlpha = 1;
+    if (p.boost > 0) { c.strokeStyle = 'rgba(255,255,255,0.35)'; c.lineWidth = 2; for (i = 0; i < 14; i++) { x = (i * 71 + t * 900) % 960; c.beginPath(); c.moveTo(x < 480 ? x * 0.5 : 960 - (960 - x) * 0.5, 240 + (i % 5) * 40); c.lineTo(x < 480 ? x * 0.2 : 960 - (960 - x) * 0.2, 240 + (i % 5) * 80); c.stroke(); } }
+  }
+  function hud() {
+    var i, lap = Math.min(LAPS, Math.max(1, Math.floor(p.zt / TL) + 1)), r = rank(), fr, x;
+    c.fillStyle = 'rgba(0,0,0,0.4)'; rrect(12, 10, 150, 66, 10); c.fill(); TV.text(r + '/' + (NOPP + 1), 24, 40, 40, r === 1 ? '#ffd21f' : '#fff', 'left'); TV.text('place', 100, 48, 16, '#ddd', 'left');
+    c.fillStyle = 'rgba(0,0,0,0.4)'; rrect(W - 180, 10, 168, 66, 10); c.fill(); TV.text('LAP ' + lap + '/' + LAPS, W - 96, 30, 24, '#fff', 'center'); var tm = p.time; TV.text(Math.floor(tm / 60) + ':' + (tm % 60 < 10 ? '0' : '') + (tm % 60).toFixed(1), W - 96, 58, 22, '#ffe', 'center');
+    fr = Math.min(1, p.spd / (MAXS * 1.5)); c.fillStyle = 'rgba(0,0,0,0.45)'; rrect(12, H - 46, 220, 32, 8); c.fill(); c.fillStyle = p.boost > 0 ? '#ff9800' : '#4cd964'; rrect(16, H - 42, 212 * fr, 24, 6); c.fill(); TV.text(Math.round(p.spd * 2.2) + ' km/h', 122, H - 29, 18, '#fff', 'center');
+    for (i = 0; i < 3; i++) { c.fillStyle = i < p.ch ? '#ffb300' : 'rgba(0,0,0,0.4)'; rrect(W - 140 + i * 42, H - 50, 36, 34, 8); c.fill(); TV.text('N', W - 122 + i * 42, H - 32, 20, i < p.ch ? '#222' : '#777', 'center'); }
+    TV.text('1 = nitro', W - 190, H - 32, 14, '#fff', 'right');
+    c.fillStyle = 'rgba(0,0,0,0.35)'; c.fillRect(240, H - 34, 480, 8);
+    for (i = 0; i < opps.length; i++) { x = 240 + Math.min(1, Math.max(0, opps[i].zt / (LAPS * TL))) * 480; c.fillStyle = opps[i].col; c.beginPath(); c.arc(x, H - 30, 6, 0, TAU); c.fill(); }
+    x = 240 + Math.min(1, p.zt / (LAPS * TL)) * 480; c.fillStyle = '#fff'; c.beginPath(); c.arc(x, H - 30, 8, 0, TAU); c.fill(); c.fillStyle = '#ffb300'; c.beginPath(); c.arc(x, H - 30, 5, 0, TAU); c.fill();
+    if (mode === 'count') TV.text(Math.ceil(cd) >= 1 ? String(Math.ceil(cd)) : 'GO', W / 2, 200, 120, '#fff', 'center');
+    if (msgT > 0) TV.text(msg, W / 2, 130, 44, '#ffe14d', 'center');
+  }
+  function draw() {
+    var i, rk;
+    drawScene();
+    if (mode === 'title') {
+      c.fillStyle = 'rgba(0,30,70,0.55)'; c.fillRect(0, 0, W, H);
+      TV.text('BEACH BUGGY', W / 2, 90, 80, '#ffd21f', 'center'); TV.text('RACING', W / 2, 165, 70, '#fff', 'center');
+      TV.text('Race 5 rivals for 3 laps. Grab item boxes for nitro!', W / 2, 235, 24, '#fff', 'center');
+      TV.text('< ' + LV[cfg.l].n + ' >', W / 2, 300, 42, '#8ff', 'center'); TV.text('Left / Right: difficulty', W / 2, 335, 18, '#ddd', 'center');
+      TV.text('Press OK to start', W / 2, 400, 34, Math.floor(t * 2) % 2 ? '#fff' : '#ffd21f', 'center'); if (best) TV.text('Best time: ' + best.toFixed(1) + ' s', W / 2, 450, 22, '#ffe', 'center');
+      TV.text('Up / OK gas   Down brake   1 nitro', W / 2, 490, 18, '#ccc', 'center');
+      return;
+    }
+    hud();
+    if (mode === 'done') {
+      c.fillStyle = 'rgba(0,0,0,0.6)'; c.fillRect(0, 0, W, H); rk = result.r;
+      TV.text(rk === 1 ? 'YOU WON!' : rk <= 3 ? 'PODIUM!' : 'FINISHED', W / 2, 120, 70, rk === 1 ? '#ffd21f' : '#fff', 'center');
+      TV.text('Place: ' + rk + ' of ' + (NOPP + 1), W / 2, 210, 44, '#fff', 'center'); TV.text('Time: ' + result.time.toFixed(2) + ' s' + (newBest ? '   NEW BEST!' : ''), W / 2, 270, 30, newBest ? '#8f8' : '#ddd', 'center');
+      TV.text('OK: race again     Back: menu', W / 2, 380, 28, '#ffe', 'center');
+    }
+  }
+  TV.loop(update, draw);
+})();
+</script>
+
+</body></html>

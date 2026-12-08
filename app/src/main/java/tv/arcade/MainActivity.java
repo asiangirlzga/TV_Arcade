@@ -102,7 +102,7 @@ public class MainActivity extends Activity {
             @Override public void onPageFinished(WebView v, String url) { everLoaded = true; v.requestFocus(); if (isAsset(url) && url.endsWith("/index.html")) startSync(false); }
             @Override public void onReceivedError(WebView v, WebResourceRequest r, WebResourceError e) {
                 if (r.isForMainFrame() && !isLocal(r.getUrl().toString())) {
-                    Toast.makeText(MainActivity.this, "Could not reach the online arcade", Toast.LENGTH_LONG).show();
+                    Toast.makeText(MainActivity.this, "Could not reach the online arcade or the phone", Toast.LENGTH_LONG).show();
                     v.loadUrl(LOCAL);
                 }
             }
@@ -129,10 +129,18 @@ public class MainActivity extends Activity {
     private File gamesDir() { return new File(getFilesDir(), "games"); }
     private File metaFile() { return new File(getFilesDir(), "games.json"); }
     private static final String DEFAULT_ONLINE = "https://berry.gt.tc/";
+    private String penHost() { return prefs.getString("pen_host", ""); }
     private String online() { return prefs.getString("online", DEFAULT_ONLINE); }
     private boolean allowed(String u) {
         if (isLocal(u)) return true;
         String o = online();
+        String ph = penHost();
+        try {
+            if (ph.length() > 0) {                                  // the phone's Pen Pad arcade
+                java.net.URI a2 = new java.net.URI(u), c2 = new java.net.URI("http://" + ph + "/");
+                if (a2.getHost() != null && a2.getHost().equalsIgnoreCase(c2.getHost())) return true;
+            }
+        } catch (Exception e) { /* fall through */ }
         if (o.length() == 0) return false;
         try {
             java.net.URI a = new java.net.URI(u), c = new java.net.URI(o);
@@ -391,6 +399,15 @@ public class MainActivity extends Activity {
             prefs.edit().putString("pad_host", ip).apply(); pad.setManualHost(ip);
         }
         @JavascriptInterface public String getOnlineUrl() { return online(); }
+        @JavascriptInterface public String getPenHost() { return penHost(); }
+        /** Opens the arcade served by the Pen Pad phone app (address like 192.168.43.1:8080); the phone pen then draws in Paint. */
+        @JavascriptInterface public void openPen(String addr) {
+            if (!trusted()) return;
+            if (addr == null || !addr.matches("[0-9a-zA-Z.\\-]{1,60}(:[0-9]{2,5})?")) return;
+            prefs.edit().putString("pen_host", addr).apply();
+            final String target = "http://" + addr + "/";
+            ui.post(new Runnable() { public void run() { if (web != null) web.loadUrl(target); } });
+        }
         @JavascriptInterface public void setOnlineUrl(String u) {
             if (!trusted()) return;
             if (u == null || (u.length() > 0 && !u.matches("https?://[^\\s]{3,200}"))) return;
