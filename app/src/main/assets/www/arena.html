@@ -1,0 +1,431 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Bumper Arena</title>
+<style>
+  html,body{margin:0;height:100%;background:#0b1030;overflow:hidden;font-family:Arial,Helvetica,sans-serif;touch-action:none;-webkit-user-select:none;user-select:none}
+  #wrap{position:relative;width:100%;height:100%;display:-webkit-flex;display:flex;-webkit-align-items:center;align-items:center;-webkit-justify-content:center;justify-content:center}
+  canvas{display:block;background:#0b1030}
+  #toast{position:absolute;left:0;right:0;bottom:3%;text-align:center;color:#cfd6ff;font-size:18px;text-shadow:0 1px 3px #000;pointer-events:none;opacity:0;-webkit-transition:opacity .4s;transition:opacity .4s}
+  #pad{position:absolute;left:0;right:0;bottom:0;display:none;padding:12px;box-sizing:border-box;pointer-events:none;-webkit-justify-content:space-between;justify-content:space-between;-webkit-align-items:flex-end;align-items:flex-end}
+  .touch #pad{display:-webkit-flex;display:flex}
+  .pb{pointer-events:auto;width:68px;height:68px;border-radius:50%;background:rgba(255,255,255,.2);border:2px solid rgba(255,255,255,.45);color:#fff;font-size:24px;line-height:64px;text-align:center;margin:4px;display:inline-block;-webkit-tap-highlight-color:transparent}
+  .pb.on{background:rgba(255,255,255,.5)}
+  #exit{position:absolute;right:8px;top:6px;color:#fff;background:rgba(0,0,0,.35);border-radius:6px;padding:6px 10px;font-size:15px;display:none}
+  .touch #exit{display:block}
+</style></head>
+<body><div id="wrap">
+  <canvas id="c" width="960" height="540"></canvas>
+  <div id="toast"></div>
+  <div id="exit">Menu</div>
+  <div id="pad"><div><span class="pb" data-k="left">&#9664;</span><span class="pb" data-k="right">&#9654;</span></div>
+  <div><span class="pb" data-k="up">&#9650;</span><span class="pb" data-k="down">&#9660;</span><span class="pb" data-k="ok">OK</span><span class="pb" id="vw" data-k="view" style="display:none">2D/3D</span></div></div>
+</div>
+<script>
+'use strict';
+/* ---------- TV: input, loop, audio, helpers ---------- */
+var TV = (function () {
+  var T = {}, cv = document.getElementById('c'), handlers = [], held = {}, actx = null, muted = false;
+  T.cv = cv; T.ctx = cv.getContext('2d'); T.W = cv.width; T.H = cv.height; T.held = held; T.hint = "Arrows move. OK dashes and rams. Push the others off the platform! First to 3 wins.";
+
+  /* Turn any key (TV remote, keyboard, game pad app) into: left right up down ok back start */
+  function norm(e) {
+    var k = e.key, c = e.keyCode || e.which;
+    if (k === 'ArrowLeft' || c === 37 || c === 21 || k === 'a' || k === 'A') return 'left';
+    if (k === 'ArrowRight' || c === 39 || c === 22 || k === 'd' || k === 'D') return 'right';
+    if (k === 'ArrowUp' || c === 38 || c === 19 || k === 'w' || k === 'W') return 'up';
+    if (k === 'ArrowDown' || c === 40 || c === 20 || k === 's' || k === 'S') return 'down';
+    if (k === 'Enter' || c === 13 || c === 23 || k === ' ' || c === 32 || k === 'Select' || c === 96 || k === 'z' || k === 'Z') return 'ok';
+    if (k === 'Escape' || c === 27 || c === 8 || c === 4 || c === 461 || c === 10009 || c === 10182 || c === 97 || k === 'GoBack' || k === 'BrowserBack') return 'back';
+    if (k === '1' || c === 403 || k === 'q' || k === 'Q') return 'k1';
+    if (k === '2' || c === 405) return 'k2';
+    if (k === '3' || c === 404 || k === 'e' || k === 'E') return 'k3';
+    if (k === '4' || c === 406 || k === 'h' || k === 'H') return 'k4';
+    if (k === 'v' || k === 'V') return 'view';
+    if (k === 'p' || k === 'P' || c === 80 || c === 108 || c === 415 || c === 179) return 'start';
+    return '';
+  }
+  /* Players: 0 = the TV remote / keyboard / first game pad. Others are phones on the same Wi-Fi (TV Pad) or friends who joined a room. */
+  var heldP = [{}, {}, {}, {}], slots = [true, false, false, false], srcMap = {}, rosterFns = [];
+  T.heldP = heldP; T.players = 1; T.names = ['Player 1', '', '', ''];
+  function recount() { var n = 1, i; for (i = 1; i < 4; i++) if (slots[i]) n = i + 1; T.players = n; }
+  function notify() { for (var i = 0; i < rosterFns.length; i++) { try { rosterFns[i](T.players); } catch (err) { /* ignore */ } } }
+  function fire(type, key, rep, pl) {
+    pl = pl | 0; if (pl < 0 || pl > 3) pl = 0;
+    if (pl > 0 && key === 'back') return;                  /* only the TV owner leaves a game */
+    if (type === 'down') { if (!rep) heldP[pl][key] = true; } else heldP[pl][key] = false;
+    var any = false, j; for (j = 0; j < 4; j++) if (heldP[j][key]) any = true;
+    held[key] = any;
+    for (var i = 0; i < handlers.length; i++) { try { handlers[i](type, key, !!rep, pl); } catch (err) { if (window.console) console.error(err); } }
+  }
+  T.join = function (src, name) {
+    var s = srcMap[src], i;
+    if (s === undefined) {
+      s = -1; for (i = 1; i < 4; i++) if (!slots[i]) { s = i; break; }
+      if (s < 0) return -1;
+      srcMap[src] = s; slots[s] = true; T.names[s] = name || ('Player ' + (s + 1)); recount();
+      T.toast(T.names[s] + ' joined (player ' + (s + 1) + ')', 3000); notify();
+    } else if (name) T.names[s] = name;
+    return s;
+  };
+  T.leave = function (src) {
+    var s = srcMap[src], k; if (s === undefined) return;
+    for (k in heldP[s]) if (heldP[s][k]) fire('up', k, false, s);
+    delete srcMap[src]; slots[s] = false; recount(); T.toast(T.names[s] + ' left', 3000); notify();
+  };
+  /* The Android app tells us which extra TV Pad phones are connected (1 = second phone, 2 = third, 3 = fourth) */
+  T.setLan = function (list) {
+    var want = {}, i, k; for (i = 0; i < list.length; i++) want['L' + list[i]] = 1;
+    for (k in srcMap) if (k.charAt(0) === 'L' && !want[k]) T.leave(k);
+    for (i = 0; i < list.length; i++) T.join('L' + list[i], 'Phone ' + (list[i] + 1));
+  };
+  T.onRoster = function (fn) { rosterFns.push(fn); };
+  /* Turn-based helpers. A game seat belongs to player (seat mod players); with one player everything works as before. */
+  T.mine = function (pl, seat) { return T.players < 2 || (pl | 0) === (seat % T.players); };
+  T.active = function (p) { return !!slots[p | 0]; };
+  T.hostOk = function (pl) { return T.players < 2 || !pl; };
+  T.heldOf = function (seat) { return T.players < 2 ? held : heldP[seat % T.players]; };
+  T.turn = -1;
+  T.setTurn = function (seat) {
+    var p = seat < 0 ? -1 : seat % T.players;
+    if (p === T.turn) return; T.turn = p;
+    if (p >= 0 && T.players > 1) T.toast(T.names[p] + ': your turn', 1400);
+  };
+  T.on = function (fn) { handlers.push(fn); };
+  T.fire = fire;
+  /* Absolute pen from the phone's Pen Pad: x,y in canvas pixels, down = pen touching, f = pressure 0..1 */
+  var penFns = []; T.penAware = false;
+  T.onPen = function (fn) { T.penAware = true; penFns.push(fn); };
+  T.firePen = function (nx, ny, isDown, f) {
+    var e = { x: Math.max(0, Math.min(1, nx)) * T.W, y: Math.max(0, Math.min(1, ny)) * T.H, down: !!isDown, f: f || 0 };
+    for (var i = 0; i < penFns.length; i++) { try { penFns[i](e); } catch (err) { if (window.console) console.error(err); } }
+  };
+  function lanPlayer(e) { var n = e.player; if (typeof n === 'number' && n > 0) return T.join('L' + n, 'Phone ' + (n + 1)); return 0; }
+  window.addEventListener('keydown', function (e) {
+    var k = norm(e); if (!k) return;
+    e.preventDefault(); fire('down', k, e.repeat, lanPlayer(e));
+  }, false);
+  window.addEventListener('keyup', function (e) {
+    var k = norm(e); if (!k) return;
+    e.preventDefault(); fire('up', k, false, lanPlayer(e));
+  }, false);
+
+  /* Touch pad for phones and tablets */
+  window.addEventListener('touchstart', function () { document.documentElement.className = 'touch'; T.fit(); }, false);
+  var btns = document.querySelectorAll('.pb');
+  for (var i = 0; i < btns.length; i++) (function (b) {
+    var k = b.getAttribute('data-k');
+    function on(e) { e.preventDefault(); b.className = 'pb on'; fire('down', k, false); }
+    function off(e) { e.preventDefault(); b.className = 'pb'; fire('up', k, false); }
+    b.addEventListener('touchstart', on, false); b.addEventListener('touchend', off, false); b.addEventListener('touchcancel', off, false);
+    b.addEventListener('mousedown', on, false); b.addEventListener('mouseup', off, false); b.addEventListener('mouseleave', off, false);
+  })(btns[i]);
+  document.getElementById('exit').addEventListener('click', function () { T.exit(); }, false);
+
+  T.room = (/[?&]room=([A-Za-z0-9]{3,8})/.exec(window.location.search) || [0, ''])[1].toUpperCase();
+  T.exit = function () { window.location.href = T.room ? 'party.php?room=' + T.room : 'index.html'; };
+
+  /* Scale the 960x540 canvas to fit the screen */
+  T.fit = function () {
+    var r = Math.min(window.innerWidth / T.W, window.innerHeight / T.H);
+    cv.style.width = Math.floor(T.W * r) + 'px'; cv.style.height = Math.floor(T.H * r) + 'px';
+  };
+  window.addEventListener('resize', T.fit, false); T.fit();
+
+
+  /* 2D / 3D view: ?v=2d or ?v=3d, remembered, default 3d. Press V (or the 2D/3D pad button) to switch. */
+  T.view = function () {
+    var m = /[?&]v=(2d|3d)/.exec(window.location.search);
+    if (m) return m[1];
+    return T.store.get('view', '3d') === '2d' ? '2d' : '3d';
+  };
+  T.dual = false;
+  T.pick = function (d2, d3) {
+    T.dual = true; var vw = document.getElementById('vw'); if (vw) vw.style.display = '';
+    return function () { if (T.view() === '2d') d2(); else d3(); };
+  };
+  T.on(function (type, key) {
+    if (type !== 'down' || key !== 'view' || !T.dual) return;
+    var n = T.view() === '2d' ? '3d' : '2d'; T.store.set('view', n);
+    if (window.history && history.replaceState) { try { history.replaceState(null, '', window.location.pathname); } catch (e) { /* ignore */ } }
+    T.toast('View: ' + n.toUpperCase(), 1500);
+  });
+
+  T.loop = function (update, draw) {
+    var last = 0;
+    function frame(now) {
+      if (!last) last = now;
+      var dt = Math.min(0.05, Math.max(0, (now - last) / 1000)); last = now;
+      update(dt); draw();
+      window.requestAnimationFrame(frame);
+    }
+    window.requestAnimationFrame(frame);
+  };
+
+  T.toast = function (msg, ms) {
+    var el = document.getElementById('toast'); el.textContent = msg; el.style.opacity = 1;
+    clearTimeout(T._tt); T._tt = setTimeout(function () { el.style.opacity = 0; }, ms || 4000);
+  };
+
+  T.store = {
+    get: function (k, d) { try { var v = window.localStorage.getItem('tvarcade_' + k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } },
+    set: function (k, v) { try { window.localStorage.setItem('tvarcade_' + k, JSON.stringify(v)); } catch (e) { /* ignore */ } }
+  };
+
+  T.ac = function () { try { if (!actx) actx = new (window.AudioContext || window.webkitAudioContext)(); return actx; } catch (e) { return null; } };
+  T.setMuted = function (m) { muted = !!m; };
+  T.isMuted = function () { return muted; };
+  T.beep = function (freq, dur, type, vol, slide) {
+    if (muted) return;
+    try {
+      if (!actx) actx = new (window.AudioContext || window.webkitAudioContext)();
+      var t = actx.currentTime, o = actx.createOscillator(), g = actx.createGain();
+      o.type = type || 'square'; o.frequency.setValueAtTime(freq, t);
+      if (slide) o.frequency.linearRampToValueAtTime(slide, t + dur);
+      g.gain.setValueAtTime(vol || 0.1, t); g.gain.linearRampToValueAtTime(0, t + dur);
+      o.connect(g); g.connect(actx.destination); o.start(t); o.stop(t + dur);
+    } catch (e) { /* no audio */ }
+  };
+
+  /* Text with a dark outline so it reads on any background */
+  T.text = function (s, x, y, size, color, align) {
+    var c = T.ctx; c.font = 'bold ' + size + 'px Arial, Helvetica, sans-serif'; c.textAlign = align || 'center'; c.textBaseline = 'middle';
+    c.lineWidth = Math.max(3, size / 6); c.strokeStyle = 'rgba(8,12,40,.85)'; c.lineJoin = 'round'; c.strokeText(s, x, y);
+    c.fillStyle = color || '#fff'; c.fillText(s, x, y);
+  };
+  T.panel = function (title, lines, accent) {
+    var c = T.ctx; c.fillStyle = 'rgba(8,12,40,.72)'; c.fillRect(0, 0, T.W, T.H);
+    T.text(title, T.W / 2, T.H * 0.30, 64, accent || '#ffd21f');
+    for (var i = 0; i < lines.length; i++) T.text(lines[i], T.W / 2, T.H * 0.46 + i * 38, 26, '#dfe5ff');
+  };
+  T.rnd = function (a, b) { return a + Math.random() * (b - a); };
+  T.clamp = function (v, a, b) { return Math.max(a, Math.min(b, v)); };
+
+  window.setTimeout(function () { T.toast(T.hint, 6000); }, 600);
+  return T;
+})();
+</script>
+<script>
+/* Online room (invite by link or code): friends' phones send their key presses through mp.php. Only runs when the page is opened with ?room=CODE. */
+(function () {
+  if (!window.TV || !TV.room) return;
+  var code = TV.room, me = TV.store.get('host_' + code, null);
+  if (!me || !me.t) { TV.toast('Room ' + code + ' was not started on this TV', 5000); return; }
+  var tok = me.t, since = 0, fails = 0, lastEv = 0, inFrame = false, lastFrame = 0, seen = {}, shown = false;
+  var game = window.location.pathname.replace(/^.*\//, '').replace(/\.php$/, '') || 'index';
+  var badge = document.createElement('div');
+  badge.style.cssText = 'position:absolute;left:8px;bottom:6px;color:#fff;background:rgba(0,0,0,.45);border-radius:6px;padding:4px 10px;font-size:14px;pointer-events:none';
+  document.getElementById('wrap').appendChild(badge);
+  function paint() { badge.textContent = 'Room ' + code + '  ·  ' + TV.players + (TV.players === 1 ? ' player' : ' players'); }
+  paint(); TV.onRoster(paint);
+  function req(q, body, cb) {
+    var x = new XMLHttpRequest(), done = false;
+    function end(j) { if (done) return; done = true; cb(j); }
+    x.open(body ? 'POST' : 'GET', 'mp.php?' + q, true); x.timeout = 5000;
+    x.onload = function () { var j = null; try { j = JSON.parse(x.responseText); } catch (e) { j = null; } end(j); };
+    x.onerror = function () { end(null); }; x.ontimeout = x.onerror;
+    if (body) x.setRequestHeader('Content-Type', 'application/x-www-form-urlencoded');
+    x.send(body || null);
+  }
+  function frame() {
+    if (inFrame) return; inFrame = true; lastFrame = +new Date();
+    try {
+      var o = document.createElement('canvas'); o.width = 288; o.height = 162;
+      o.getContext('2d').drawImage(TV.cv, 0, 0, 288, 162);
+      req('a=frame&c=' + code + '&t=' + tok, 'd=' + encodeURIComponent(o.toDataURL('image/jpeg', 0.5)), function () { inFrame = false; });
+    } catch (e) { inFrame = false; }
+  }
+  function tick() {
+    req('a=poll&c=' + code + '&p=0&t=' + tok + '&s=' + since + '&g=' + game + '&u=' + TV.turn, null, function (j) {
+      var delay = 120, i, k;
+      if (!j || !j.ok) {
+        fails++; delay = 1200;
+        if (fails === 4) TV.toast('Room connection lost. Retrying...', 3000);
+        if (j && j.err === 'gone') { TV.toast('Room closed', 3000); return; }
+      } else {
+        if (fails >= 4) TV.toast('Room connected', 1500); fails = 0;
+        if (!shown) { shown = true; TV.toast('Room ' + code + ': friends open join.php and type the code', 5000); }
+        var ev = j.ev || [];
+        for (i = 0; i < ev.length; i++) {                   /* [seq, player, down, key] */
+          since = Math.max(since, ev[i][0]); lastEv = +new Date();
+          var pl = TV.join('N' + ev[i][1], null); if (pl < 0) continue;
+          var key = String(ev[i][3]);
+          if (/^(left|right|up|down|ok|start|view|k1|k2|k3|k4)$/.test(key)) TV.fire(ev[i][2] ? 'down' : 'up', key, false, pl);
+        }
+        since = Math.max(since, j.seq || 0);
+        var ros = j.roster || [], now = {};
+        for (i = 0; i < ros.length; i++) { now['N' + ros[i][0]] = 1; TV.join('N' + ros[i][0], ros[i][1]); }
+        for (k in seen) if (!now[k]) TV.leave(k);
+        seen = now;
+        if (j.wf && +new Date() - lastFrame > 700) frame();
+        if (+new Date() - lastEv > 4000) delay = 300;
+      }
+      window.setTimeout(tick, delay);
+    });
+  }
+  window.setTimeout(tick, 400);
+})();
+</script>
+<script>
+(function () {
+  var c = TV.ctx, W = TV.W, H = TV.H, TAU = Math.PI * 2, CX = 480, CY = 290, R0 = 230;
+  var COL = ['#e53935', '#1e88e5', '#43a047', '#fdd835'], NAME = ['Red', 'Blue', 'Green', 'Yellow'];
+  var mode = 'menu', bots = TV.store.get('arena_bots', 1) ? 1 : 0, ps = [], rad = R0, rt = 0, t = 0, msg = '', msgT = 0, wins = [0, 0, 0, 0], champ = -1, parts = [], post = 0;
+
+  function seats() {
+    var a = [], i, n = 0;
+    for (i = 0; i < 4; i++) { a.push(TV.active(i) || (bots && i >= TV.players)); if (a[i]) n++; }
+    for (i = 0; i < 4 && n < 2; i++) if (!a[i]) { a[i] = true; n++; }            /* a round needs at least two bumpers */
+    return a;
+  }
+  function spawn() {
+    var s = seats(), i, n = 0, k = 0;
+    for (i = 0; i < 4; i++) if (s[i]) n++;
+    ps = []; rad = R0; rt = 0; post = 0;
+    for (i = 0; i < 4; i++) {
+      if (!s[i]) { ps.push({ on: false }); continue; }
+      var a = k * TAU / n - Math.PI / 2; k++;
+      ps.push({ on: true, id: i, bot: !TV.active(i), x: CX + Math.cos(a) * 140, y: CY + Math.sin(a) * 140, vx: 0, vy: 0, fx: 1, fy: 0, dash: 0, alive: true, fall: 0, think: 0, tx: 0, ty: 0 });
+    }
+  }
+  function start() { wins = [0, 0, 0, 0]; champ = -1; spawn(); mode = 'play'; msg = 'GO!'; msgT = 1; TV.store.set('arena_bots', bots); }
+  function say(m, s) { msg = m; msgT = s || 1.4; }
+  function burst(x, y, col, n) { for (var i = 0; i < n; i++) { var a = Math.random() * TAU, v = 80 + Math.random() * 260; parts.push({ x: x, y: y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, life: 0.5 + Math.random() * 0.4, col: col }); } }
+
+  TV.on(function (type, key, rep, pl) {
+    if (type === 'down' && mode === 'menu') {
+      if (!TV.hostOk(pl)) return;
+      if (key === 'back') { TV.exit(); return; }
+      if (key === 'left' || key === 'right' || key === 'up' || key === 'down') { bots = bots ? 0 : 1; TV.beep(500, 0.05, 'triangle', 0.07); }
+      else if (key === 'ok') start();
+      return;
+    }
+    if (type !== 'down') return;
+    if (mode === 'end') { if (TV.hostOk(pl)) { if (key === 'ok') start(); else if (key === 'back') mode = 'menu'; } return; }
+    if (key === 'back') { mode = 'menu'; return; }
+    if (key === 'ok' && mode === 'play' && ps[pl] && ps[pl].on && ps[pl].alive && !ps[pl].bot) dash(ps[pl]);
+  });
+  function dash(p) {
+    if (p.dash > 0 || p.fall) return;
+    var l = Math.sqrt(p.vx * p.vx + p.vy * p.vy), dx = l > 40 ? p.vx / l : p.fx, dy = l > 40 ? p.vy / l : p.fy;
+    p.vx += dx * 620; p.vy += dy * 620; p.dash = 1.1; p.dashFx = 0.25; TV.beep(300, 0.12, 'sawtooth', 0.07, 700);
+  }
+
+  function update(dt) {
+    var i, j, p, q, h;
+    t += dt; if (msgT > 0) msgT -= dt;
+    for (i = parts.length - 1; i >= 0; i--) { q = parts[i]; q.life -= dt; q.x += q.vx * dt; q.y += q.vy * dt; if (q.life <= 0) parts.splice(i, 1); }
+    if (mode !== 'play') return;
+    /* people can join while we play: they get a bumper in the next round */
+    rt += dt; if (rt > 12) rad = Math.max(120, R0 - (rt - 12) * 9);
+    var alive = 0, last = -1;
+    for (i = 0; i < 4; i++) {
+      p = ps[i]; if (!p.on) continue;
+      if (p.dash > 0) p.dash -= dt; if (p.dashFx > 0) p.dashFx -= dt;
+      if (p.fall) { p.fall += dt; p.vx *= 0.96; p.vy *= 0.96; p.x += p.vx * dt; p.y += p.vy * dt; if (p.fall > 1) { p.alive = false; p.fall = 0; p.gone = true; } if (!p.gone) continue; }
+      if (!p.alive) continue;
+      var ax = 0, ay = 0;
+      if (p.bot) {
+        p.think -= dt;
+        if (p.think <= 0) {                       /* chase the nearest rival, stay away from the edge */
+          p.think = 0.25 + Math.random() * 0.3; var bd = 1e9, tg = null;
+          for (j = 0; j < 4; j++) { q = ps[j]; if (j === i || !q.on || !q.alive || q.fall) continue; var d2 = (q.x - p.x) * (q.x - p.x) + (q.y - p.y) * (q.y - p.y); if (d2 < bd) { bd = d2; tg = q; } }
+          p.tx = tg ? tg.x : CX; p.ty = tg ? tg.y : CY;
+          var ec = Math.sqrt((p.x - CX) * (p.x - CX) + (p.y - CY) * (p.y - CY)); if (ec > rad - 60) { p.tx = CX; p.ty = CY; }
+          if (tg && Math.sqrt(bd) < 120 && ec < rad - 50 && Math.random() < 0.35) dash(p);
+        }
+        var dx = p.tx - p.x, dy = p.ty - p.y, dl = Math.sqrt(dx * dx + dy * dy) || 1; ax = dx / dl * 0.8; ay = dy / dl * 0.8;
+      } else {
+        h = TV.heldP[i];
+        if (h.left) ax -= 1; if (h.right) ax += 1; if (h.up) ay -= 1; if (h.down) ay += 1;
+        if (ax && ay) { ax *= 0.7071; ay *= 0.7071; }
+        if (i === 0 && TV.players < 2) { /* a single player may also use the other keys of the merged input */ }
+      }
+      p.vx += ax * 780 * dt; p.vy += ay * 780 * dt;
+      var sp = Math.sqrt(p.vx * p.vx + p.vy * p.vy);
+      if (ax || ay) { var al = Math.sqrt(ax * ax + ay * ay); p.fx = ax / al; p.fy = ay / al; }
+      var fr = Math.pow(0.5, dt * 1.6); p.vx *= fr; p.vy *= fr;
+      p.x += p.vx * dt; p.y += p.vy * dt;
+    }
+    /* bumping */
+    for (i = 0; i < 4; i++) for (j = i + 1; j < 4; j++) {
+      p = ps[i]; q = ps[j]; if (!p.on || !q.on || !p.alive || !q.alive || p.fall || q.fall) continue;
+      var ux = q.x - p.x, uy = q.y - p.y, d = Math.sqrt(ux * ux + uy * uy), rr = 52;
+      if (d < rr && d > 0.01) {
+        ux /= d; uy /= d;
+        var push = (rr - d) / 2; p.x -= ux * push; p.y -= uy * push; q.x += ux * push; q.y += uy * push;
+        var rv = (q.vx - p.vx) * ux + (q.vy - p.vy) * uy;
+        if (rv < 0) {
+          var bp = (p.dash > 0.7 ? 1.7 : 1), bq = (q.dash > 0.7 ? 1.7 : 1), imp = -rv * 1.05;
+          p.vx -= ux * imp * bq; p.vy -= uy * imp * bq; q.vx += ux * imp * bp; q.vy += uy * imp * bp;
+          TV.beep(120 + Math.min(400, -rv), 0.06, 'square', Math.min(0.12, 0.03 + -rv / 3000));
+          burst((p.x + q.x) / 2, (p.y + q.y) / 2, '#fff', 8);
+        }
+      }
+    }
+    for (i = 0; i < 4; i++) {
+      p = ps[i]; if (!p.on || !p.alive || p.fall) continue;
+      var e = Math.sqrt((p.x - CX) * (p.x - CX) + (p.y - CY) * (p.y - CY));
+      if (e > rad + 6) { p.fall = 0.001; TV.beep(500, 0.5, 'sine', 0.08, 90); burst(p.x, p.y, COL[i], 14); }
+    }
+    for (i = 0; i < 4; i++) { p = ps[i]; if (p.on && p.alive) { alive++; last = i; } }
+    if (alive <= 1) {
+      post += dt;
+      if (post > 1.2) {
+        if (last >= 0) { wins[last]++; say(NAME[last] + ' scores!', 1.5); TV.beep(784, 0.2, 'triangle', 0.1); }
+        else say('Draw', 1.2);
+        if (last >= 0 && wins[last] >= 3) { champ = last; mode = 'end'; return; }
+        spawn();
+      }
+    }
+  }
+
+  function bumper(p, i) {
+    var s = p.fall ? Math.max(0.15, 1 - p.fall) : 1, col = COL[i], x = p.x, y = p.y + (p.fall ? p.fall * 18 : 0);
+    c.save(); c.translate(x, y); c.scale(s, s);
+    c.fillStyle = 'rgba(0,0,0,.28)'; c.beginPath(); c.ellipse(4, 12, 28, 18, 0, 0, TAU); c.fill();
+    var g = c.createRadialGradient(-8, -10, 4, 0, 0, 28); g.addColorStop(0, '#fff'); g.addColorStop(0.25, col); g.addColorStop(1, '#0006');
+    c.fillStyle = col; c.beginPath(); c.arc(0, 0, 26, 0, TAU); c.fill();
+    c.fillStyle = g; c.beginPath(); c.arc(0, 0, 26, 0, TAU); c.fill();
+    c.strokeStyle = p.dashFx > 0 ? '#fff' : '#0b1030'; c.lineWidth = p.dashFx > 0 ? 5 : 3; c.beginPath(); c.arc(0, 0, 26, 0, TAU); c.stroke();
+    c.fillStyle = '#fff'; c.beginPath(); c.arc(p.fx * 11 - 7, p.fy * 11 - 5, 6, 0, TAU); c.arc(p.fx * 11 + 7, p.fy * 11 - 5, 6, 0, TAU); c.fill();
+    c.fillStyle = '#111'; c.beginPath(); c.arc(p.fx * 14 - 7, p.fy * 14 - 5, 2.8, 0, TAU); c.arc(p.fx * 14 + 7, p.fy * 14 - 5, 2.8, 0, TAU); c.fill();
+    c.restore();
+    if (!p.bot && !p.fall) TV.text(i === 0 ? 'P1' : (TV.names[i] || 'P' + (i + 1)).slice(0, 8), x, y - 40, 14, '#fff');
+  }
+
+  function draw() {
+    var i, g;
+    g = c.createLinearGradient(0, 0, 0, H); g.addColorStop(0, '#1b2f6b'); g.addColorStop(1, '#0a1a44'); c.fillStyle = g; c.fillRect(0, 0, W, H);
+    c.strokeStyle = 'rgba(120,170,255,.18)'; c.lineWidth = 2;
+    for (i = 0; i < 6; i++) { c.beginPath(); c.ellipse(CX, CY + 30, 300 + i * 40 + Math.sin(t * 1.5 + i) * 6, 170 + i * 22, 0, 0, TAU); c.stroke(); }
+    var r = mode === 'menu' ? R0 : rad;
+    c.fillStyle = '#0006'; c.beginPath(); c.ellipse(CX + 8, CY + 24, r + 10, r + 10, 0, 0, TAU); c.fill();
+    c.fillStyle = '#7a5a3a'; c.beginPath(); c.arc(CX, CY + 14, r, 0, TAU); c.fill();
+    g = c.createRadialGradient(CX - 60, CY - 70, 20, CX, CY, r); g.addColorStop(0, '#f3ead2'); g.addColorStop(1, '#cdbb92');
+    c.fillStyle = g; c.beginPath(); c.arc(CX, CY, r, 0, TAU); c.fill();
+    c.strokeStyle = '#a58f63'; c.lineWidth = 6; c.beginPath(); c.arc(CX, CY, r, 0, TAU); c.stroke();
+    c.strokeStyle = 'rgba(0,0,0,.08)'; c.lineWidth = 3; c.beginPath(); c.arc(CX, CY, r * 0.55, 0, TAU); c.stroke(); c.beginPath(); c.arc(CX, CY, r * 0.2, 0, TAU); c.stroke();
+    if (mode !== 'menu') for (i = 0; i < 4; i++) if (ps[i] && ps[i].on && ps[i].alive) bumper(ps[i], i);
+    for (i = 0; i < parts.length; i++) { c.globalAlpha = Math.max(0, parts[i].life * 1.6); c.fillStyle = parts[i].col; c.fillRect(parts[i].x - 3, parts[i].y - 3, 6, 6); }
+    c.globalAlpha = 1;
+    /* scores */
+    for (i = 0; i < 4; i++) {
+      var on = TV.active(i) || (bots && i >= TV.players), x = 24 + i * 120;
+      if (!on) continue;
+      c.fillStyle = 'rgba(8,12,40,.6)'; c.fillRect(x, 14, 110, 44); c.fillStyle = COL[i]; c.fillRect(x, 14, 8, 44);
+      TV.text((TV.active(i) ? (i === 0 ? 'Player 1' : TV.names[i]) : 'Bot').slice(0, 9), x + 58, 28, 14, '#fff'); TV.text(String(wins[i]) + ' / 3', x + 58, 46, 18, '#ffd21f');
+    }
+    if (mode === 'menu') {
+      TV.text('Bumper Arena', W / 2, 62, 54, '#ffd21f');
+      TV.text('Push everyone off the platform. First to 3 rounds wins.', W / 2, 505, 22, '#dfe5ff');
+      TV.text('Bots fill empty seats: ' + (bots ? 'ON' : 'OFF') + '  (Left/Right)', W / 2, 470, 20, '#fff');
+      TV.text('Players now: ' + TV.players + '   ·   Press OK to start', W / 2, CY, 30, '#0b1030');
+    } else if (msgT > 0 && mode === 'play') TV.text(msg, W / 2, 110, 48, '#fff');
+    else if (mode === 'end') { c.fillStyle = 'rgba(8,12,40,.7)'; c.fillRect(0, 0, W, H); TV.text(NAME[champ] + ' wins!', W / 2, 220, 70, COL[champ]); TV.text('OK: play again    Back: menu', W / 2, 310, 26, '#dfe5ff'); }
+  }
+  TV.loop(update, draw);
+})();
+</script>
+
+</body></html>

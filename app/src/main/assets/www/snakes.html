@@ -45,10 +45,52 @@ var TV = (function () {
     if (k === 'p' || k === 'P' || c === 80 || c === 108 || c === 415 || c === 179) return 'start';
     return '';
   }
-  function fire(type, key, rep) {
-    if (type === 'down') { if (!rep) held[key] = true; } else held[key] = false;
-    for (var i = 0; i < handlers.length; i++) { try { handlers[i](type, key, !!rep); } catch (err) { if (window.console) console.error(err); } }
+  /* Players: 0 = the TV remote / keyboard / first game pad. Others are phones on the same Wi-Fi (TV Pad) or friends who joined a room. */
+  var heldP = [{}, {}, {}, {}], slots = [true, false, false, false], srcMap = {}, rosterFns = [];
+  T.heldP = heldP; T.players = 1; T.names = ['Player 1', '', '', ''];
+  function recount() { var n = 1, i; for (i = 1; i < 4; i++) if (slots[i]) n = i + 1; T.players = n; }
+  function notify() { for (var i = 0; i < rosterFns.length; i++) { try { rosterFns[i](T.players); } catch (err) { /* ignore */ } } }
+  function fire(type, key, rep, pl) {
+    pl = pl | 0; if (pl < 0 || pl > 3) pl = 0;
+    if (pl > 0 && key === 'back') return;                  /* only the TV owner leaves a game */
+    if (type === 'down') { if (!rep) heldP[pl][key] = true; } else heldP[pl][key] = false;
+    var any = false, j; for (j = 0; j < 4; j++) if (heldP[j][key]) any = true;
+    held[key] = any;
+    for (var i = 0; i < handlers.length; i++) { try { handlers[i](type, key, !!rep, pl); } catch (err) { if (window.console) console.error(err); } }
   }
+  T.join = function (src, name) {
+    var s = srcMap[src], i;
+    if (s === undefined) {
+      s = -1; for (i = 1; i < 4; i++) if (!slots[i]) { s = i; break; }
+      if (s < 0) return -1;
+      srcMap[src] = s; slots[s] = true; T.names[s] = name || ('Player ' + (s + 1)); recount();
+      T.toast(T.names[s] + ' joined (player ' + (s + 1) + ')', 3000); notify();
+    } else if (name) T.names[s] = name;
+    return s;
+  };
+  T.leave = function (src) {
+    var s = srcMap[src], k; if (s === undefined) return;
+    for (k in heldP[s]) if (heldP[s][k]) fire('up', k, false, s);
+    delete srcMap[src]; slots[s] = false; recount(); T.toast(T.names[s] + ' left', 3000); notify();
+  };
+  /* The Android app tells us which extra TV Pad phones are connected (1 = second phone, 2 = third, 3 = fourth) */
+  T.setLan = function (list) {
+    var want = {}, i, k; for (i = 0; i < list.length; i++) want['L' + list[i]] = 1;
+    for (k in srcMap) if (k.charAt(0) === 'L' && !want[k]) T.leave(k);
+    for (i = 0; i < list.length; i++) T.join('L' + list[i], 'Phone ' + (list[i] + 1));
+  };
+  T.onRoster = function (fn) { rosterFns.push(fn); };
+  /* Turn-based helpers. A game seat belongs to player (seat mod players); with one player everything works as before. */
+  T.mine = function (pl, seat) { return T.players < 2 || (pl | 0) === (seat % T.players); };
+  T.active = function (p) { return !!slots[p | 0]; };
+  T.hostOk = function (pl) { return T.players < 2 || !pl; };
+  T.heldOf = function (seat) { return T.players < 2 ? held : heldP[seat % T.players]; };
+  T.turn = -1;
+  T.setTurn = function (seat) {
+    var p = seat < 0 ? -1 : seat % T.players;
+    if (p === T.turn) return; T.turn = p;
+    if (p >= 0 && T.players > 1) T.toast(T.names[p] + ': your turn', 1400);
+  };
   T.on = function (fn) { handlers.push(fn); };
   T.fire = fire;
   /* Absolute pen from the phone's Pen Pad: x,y in canvas pixels, down = pen touching, f = pressure 0..1 */
@@ -58,13 +100,14 @@ var TV = (function () {
     var e = { x: Math.max(0, Math.min(1, nx)) * T.W, y: Math.max(0, Math.min(1, ny)) * T.H, down: !!isDown, f: f || 0 };
     for (var i = 0; i < penFns.length; i++) { try { penFns[i](e); } catch (err) { if (window.console) console.error(err); } }
   };
+  function lanPlayer(e) { var n = e.player; if (typeof n === 'number' && n > 0) return T.join('L' + n, 'Phone ' + (n + 1)); return 0; }
   window.addEventListener('keydown', function (e) {
     var k = norm(e); if (!k) return;
-    e.preventDefault(); fire('down', k, e.repeat);
+    e.preventDefault(); fire('down', k, e.repeat, lanPlayer(e));
   }, false);
   window.addEventListener('keyup', function (e) {
     var k = norm(e); if (!k) return;
-    e.preventDefault(); fire('up', k, false);
+    e.preventDefault(); fire('up', k, false, lanPlayer(e));
   }, false);
 
   /* Touch pad for phones and tablets */
@@ -79,7 +122,8 @@ var TV = (function () {
   })(btns[i]);
   document.getElementById('exit').addEventListener('click', function () { T.exit(); }, false);
 
-  T.exit = function () { window.location.href = 'index.html'; };
+  T.room = (/[?&]room=([A-Za-z0-9]{3,8})/.exec(window.location.search) || [0, ''])[1].toUpperCase();
+  T.exit = function () { window.location.href = T.room ? 'party.php?room=' + T.room : 'index.html'; };
 
   /* Scale the 960x540 canvas to fit the screen */
   T.fit = function () {
@@ -162,6 +206,67 @@ var TV = (function () {
 })();
 </script>
 <script>
+/* Online room (invite by link or code): friends' phones send their key presses through mp.php. Only runs when the page is opened with ?room=CODE. */
+(function () {
+  if (!window.TV || !TV.room) return;
+  var code = TV.room, me = TV.store.get('host_' + code, null);
+  if (!me || !me.t) { TV.toast('Room ' + code + ' was not started on this TV', 5000); return; }
+  var tok = me.t, since = 0, fails = 0, lastEv = 0, inFrame = false, lastFrame = 0, seen = {}, shown = false;
+  var game = window.location.pathname.replace(/^.*\//, '').replace(/\.php$/, '') || 'index';
+  var badge = document.createElement('div');
+  badge.style.cssText = 'position:absolute;left:8px;bottom:6px;color:#fff;background:rgba(0,0,0,.45);border-radius:6px;padding:4px 10px;font-size:14px;pointer-events:none';
+  document.getElementById('wrap').appendChild(badge);
+  function paint() { badge.textContent = 'Room ' + code + '  ·  ' + TV.players + (TV.players === 1 ? ' player' : ' players'); }
+  paint(); TV.onRoster(paint);
+  function req(q, body, cb) {
+    var x = new XMLHttpRequest(), done = false;
+    function end(j) { if (done) return; done = true; cb(j); }
+    x.open(body ? 'POST' : 'GET', 'mp.php?' + q, true); x.timeout = 5000;
+    x.onload = function () { var j = null; try { j = JSON.parse(x.responseText); } catch (e) { j = null; } end(j); };
+    x.onerror = function () { end(null); }; x.ontimeout = x.onerror;
+    if (body) x.setRequestHeader('Content-Type', 'application/x-www-form-urlencoded');
+    x.send(body || null);
+  }
+  function frame() {
+    if (inFrame) return; inFrame = true; lastFrame = +new Date();
+    try {
+      var o = document.createElement('canvas'); o.width = 288; o.height = 162;
+      o.getContext('2d').drawImage(TV.cv, 0, 0, 288, 162);
+      req('a=frame&c=' + code + '&t=' + tok, 'd=' + encodeURIComponent(o.toDataURL('image/jpeg', 0.5)), function () { inFrame = false; });
+    } catch (e) { inFrame = false; }
+  }
+  function tick() {
+    req('a=poll&c=' + code + '&p=0&t=' + tok + '&s=' + since + '&g=' + game + '&u=' + TV.turn, null, function (j) {
+      var delay = 120, i, k;
+      if (!j || !j.ok) {
+        fails++; delay = 1200;
+        if (fails === 4) TV.toast('Room connection lost. Retrying...', 3000);
+        if (j && j.err === 'gone') { TV.toast('Room closed', 3000); return; }
+      } else {
+        if (fails >= 4) TV.toast('Room connected', 1500); fails = 0;
+        if (!shown) { shown = true; TV.toast('Room ' + code + ': friends open join.php and type the code', 5000); }
+        var ev = j.ev || [];
+        for (i = 0; i < ev.length; i++) {                   /* [seq, player, down, key] */
+          since = Math.max(since, ev[i][0]); lastEv = +new Date();
+          var pl = TV.join('N' + ev[i][1], null); if (pl < 0) continue;
+          var key = String(ev[i][3]);
+          if (/^(left|right|up|down|ok|start|view|k1|k2|k3|k4)$/.test(key)) TV.fire(ev[i][2] ? 'down' : 'up', key, false, pl);
+        }
+        since = Math.max(since, j.seq || 0);
+        var ros = j.roster || [], now = {};
+        for (i = 0; i < ros.length; i++) { now['N' + ros[i][0]] = 1; TV.join('N' + ros[i][0], ros[i][1]); }
+        for (k in seen) if (!now[k]) TV.leave(k);
+        seen = now;
+        if (j.wf && +new Date() - lastFrame > 700) frame();
+        if (+new Date() - lastEv > 4000) delay = 300;
+      }
+      window.setTimeout(tick, delay);
+    });
+  }
+  window.setTimeout(tick, 400);
+})();
+</script>
+<script>
 (function () {
   var c = TV.ctx, W = TV.W, H = TV.H, TAU = Math.PI * 2;
   var BX = 44, BY = 30, C = 48;
@@ -210,8 +315,10 @@ var TV = (function () {
   }
   function confetti() { var i; for (i = 0; i < 80; i++) parts.push({ x: W / 2, y: 200, vx: (Math.random() - 0.5) * 600, vy: -Math.random() * 500, life: 2.5, col: ['#ff5a8a', '#ffd21f', '#4aa3ff', '#43c463'][i % 4] }); }
 
-  TV.on(function (type, key) {
+  TV.on(function (type, key, rep, pl) {
     if (type !== 'down') return;
+    if (mode !== 'play' && !TV.hostOk(pl)) return;
+    if (mode === 'play' && (key === 'ok' ? !TV.mine(pl, cur) : !TV.hostOk(pl))) return;
     if (mode === 'menu') {
       if (key === 'back') { TV.exit(); return; }
       if (key === 'up') row = (row + 2) % 3; else if (key === 'down') row = (row + 1) % 3;
@@ -230,6 +337,7 @@ var TV = (function () {
   function update(dt) {
     var i, p;
     t += dt; if (msgT > 0) msgT -= dt;
+    TV.setTurn(mode === 'play' && players[cur] && !players[cur].comp ? cur : -1);
     for (i = parts.length - 1; i >= 0; i--) { parts[i].life -= dt; parts[i].x += parts[i].vx * dt; parts[i].y += parts[i].vy * dt; parts[i].vy += 500 * dt; if (parts[i].life <= 0) parts.splice(i, 1); }
     if (mode !== 'play') return;
     p = players[cur];

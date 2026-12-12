@@ -23,6 +23,8 @@
   <h1>TV Arcade</h1>
   <p class="sub">Use the arrow keys on your remote to pick a game, then press OK. Back returns here from any game.</p>
   <div class="grid" id="grid">
+    <a class="card" id="party" href="party.php" style="--c:#ffd21f;border-top-color:#ffd21f"><u class="nw">NEW</u><b>Play together</b><span>Start a room and invite friends by link or code. Up to 4 players.</span><i>Chess, Ludo, Snakes, Carrom, Spin, Arena + co-op</i></a>
+    <a class="card" href="arena.html" style="--c:#f2f645;border-top-color:#f2f645"><u>2D</u><u class="nw">NEW</u><b>Bumper Arena</b><span>2-4 players live: ram your friends off the floating platform.</span><i>Arrows move. OK dashes and rams. Push the others off the platform! First to 3 wins.</i></a>
     <a class="card" href="paint.html" style="--c:#c1940a;border-top-color:#c1940a"><u>2D</u><u class="nw">NEW</u><b>Paint</b><span>A drawing app in the style of the Windows Paint ribbon.</span><i>Arrows: move pointer. Hold OK: draw. 1 undo, 2 redo, 3 size, 4 next colour, Start: save, Back: save and exit.</i></a>
     <a class="card" href="cookinggirl.html" style="--c:#7dba4e;border-top-color:#7dba4e"><u>2D</u><u class="nw">NEW</u><b>Cooking Girl</b><span>A 3D kitchen game. Play a little chef girl: grab ingredients, chop them, fry or bake them, build the dish on a plate and serve it to the hungry custom</span><i>Arrows: walk. OK: use station (hold OK to chop). 1: recipe book. 2: trash. Back: menu.</i></a>
     <a class="card" href="crane.html" style="--c:#b02673;border-top-color:#b02673"><u>2D</u><u class="nw">NEW</u><b>Crane Loader 3D</b><span>Drive the gantry crane, lower the magnet onto a crate, lift it and drop it on the coloured slots of the arriving truck and train before time runs out.</span><i>Arrows: move crane. 1/2 (hold): hook up/down. OK: grab/release. 3/4: send truck/train. View: camera. Start: pause.</i></a>
@@ -91,6 +93,19 @@
       grid.insertBefore(a, first);
     }
   } catch (e) { /* ignore */ }
+})();
+</script>
+<script>
+/* Android app: online rooms need the website, so this card opens it (phones on the same Wi-Fi connect without it) */
+(function () { try { if (window.Android && window.Android.getOnlineUrl) { var u = window.Android.getOnlineUrl(); if (u) document.getElementById('party').href = u.replace(/\/?$/, '/') + 'party.php'; } } catch (e) { /* ignore */ } })();
+</script>
+<script>
+/* Inside a room every game opens with the room code, so friends stay connected */
+(function () {
+  var m = /[?&]room=([A-Za-z0-9]{3,8})/.exec(location.search); if (!m) return;
+  var cs = document.querySelectorAll('a.card'), i, h;
+  for (i = 0; i < cs.length; i++) { h = cs[i].getAttribute('href'); if (!h || cs[i].id === 'party' || /^(https?:|pad\.html)/.test(h)) continue; cs[i].setAttribute('href', h + (h.indexOf('?') < 0 ? '?' : '&') + 'room=' + m[1]); }
+  var p = document.getElementById('party'); if (p) p.setAttribute('href', 'party.php?room=' + m[1]);
 })();
 </script>
 <script>

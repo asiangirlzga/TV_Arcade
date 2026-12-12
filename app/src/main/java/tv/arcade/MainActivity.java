@@ -66,13 +66,15 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void sendKey(boolean down, int android) {
+    private volatile String lanJs = "[]";
+    private void sendKey(boolean down, int android) { sendKey(down, android, 0); }
+    private void sendKey(boolean down, int android, final int padNo) {
         String[] m = map(android);
         if (m == null || web == null) return;
         final String js = "(function(){var e=new KeyboardEvent('" + (down ? "keydown" : "keyup") + "',{key:'" + m[0] + "',code:'" + m[1]
                 + "',bubbles:true,cancelable:true});try{Object.defineProperty(e,'keyCode',{get:function(){return " + m[2]
                 + "}});Object.defineProperty(e,'which',{get:function(){return " + m[2]
-                + "}});}catch(x){}(document.body||document.documentElement).dispatchEvent(e);})()";
+                + "}});}catch(x){}" + (padNo > 0 ? "try{Object.defineProperty(e,'player',{value:" + padNo + "});}catch(x){}" : "") + "(document.body||document.documentElement).dispatchEvent(e);})()";
         ui.post(new Runnable() { public void run() { if (web != null) web.evaluateJavascript(js, null); } });
     }
 
@@ -99,7 +101,7 @@ public class MainActivity extends Activity {
         web.addJavascriptInterface(new Bridge(), "Android");
         web.setWebViewClient(new WebViewClient() {
             @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) { return !allowed(r.getUrl().toString()); }
-            @Override public void onPageFinished(WebView v, String url) { everLoaded = true; v.requestFocus(); if (isAsset(url) && url.endsWith("/index.html")) startSync(false); }
+            @Override public void onPageFinished(WebView v, String url) { everLoaded = true; v.requestFocus(); pushLan(); if (isAsset(url) && url.endsWith("/index.html")) startSync(false); }
             @Override public void onReceivedError(WebView v, WebResourceRequest r, WebResourceError e) {
                 if (r.isForMainFrame() && !isLocal(r.getUrl().toString())) {
                     Toast.makeText(MainActivity.this, "Could not reach the online arcade or the phone", Toast.LENGTH_LONG).show();
@@ -112,16 +114,30 @@ public class MainActivity extends Activity {
         web.loadUrl(LOCAL);
 
         pad = new PadClient(this, new PadClient.Listener() {
-            public void onKey(boolean down, int code) { sendKey(down, code); }
-            public void onState(final boolean connected) {
+            private boolean[] last = new boolean[PadClient.MAX];
+            public void onKey(boolean down, int code, int padNo) { sendKey(down, code, padNo); }
+            public void onPads(final boolean[] pads) {
+                final boolean[] before = last; last = pads.clone();
+                StringBuilder sb = new StringBuilder("[");
+                for (int i = 1; i < pads.length; i++) if (pads[i]) { if (sb.length() > 1) sb.append(','); sb.append(i); }
+                lanJs = sb.append(']').toString();
+                final boolean[] now = last;
                 ui.post(new Runnable() { public void run() {
-                    Toast.makeText(MainActivity.this, connected ? "Phone controller connected" : "Phone controller disconnected", Toast.LENGTH_SHORT).show();
+                    pushLan();
+                    for (int i = 0; i < now.length; i++) if (now[i] != before[i])
+                        Toast.makeText(MainActivity.this, "Phone " + (i + 1) + (now[i] ? " connected (player " + (i + 1) + ")" : " disconnected"), Toast.LENGTH_SHORT).show();
                 } });
             }
         });
         pad.setManualHost(prefs.getString("pad_host", ""));
         pad.start();
         startSync(false);
+    }
+
+    /** Tells the page which extra phones (players 2-4) are connected. Games opened with TV.setLan treat them as their own players. */
+    private void pushLan() {
+        if (web == null) return;
+        web.evaluateJavascript("(function(){if(window.TV&&TV.setLan)TV.setLan(" + lanJs + ");})()", null);
     }
 
     private boolean isAsset(String u) { return u != null && u.startsWith("file:///android_asset/www/"); }
