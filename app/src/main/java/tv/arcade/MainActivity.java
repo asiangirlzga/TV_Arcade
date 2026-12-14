@@ -144,7 +144,7 @@ public class MainActivity extends Activity {
     private boolean isLocal(String u) { return isAsset(u) || (u != null && u.startsWith("file://" + gamesDir().getAbsolutePath() + "/")); }
     private File gamesDir() { return new File(getFilesDir(), "games"); }
     private File metaFile() { return new File(getFilesDir(), "games.json"); }
-    private static final String DEFAULT_ONLINE = "https://berry.gt.tc/";
+    private static final String DEFAULT_ONLINE = "https://tvarcade.free.nf/";
     private String penHost() { return prefs.getString("pen_host", ""); }
     private String online() { return prefs.getString("online", DEFAULT_ONLINE); }
     private boolean allowed(String u) {
