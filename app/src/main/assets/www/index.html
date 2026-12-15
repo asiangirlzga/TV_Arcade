@@ -73,6 +73,22 @@
   <p class="foot">View for 2D + 3D games: <b id="vnow">3D</b>. Press V (or the blue key) to switch. Each game is a single page and nothing is installed.</p>
 </div>
 <script>
+/* Rotate the game list a little on every visit so a different game comes first each time. "Play together" stays on top.
+   Works in the browser and in the offline app. Set ROTATE to 'shuffle' for a random order, or 'off' to turn it off. */
+(function () {
+  var ROTATE = 'rotate', grid = document.getElementById('grid'); if (!grid || ROTATE === 'off') return;
+  var cs = grid.querySelectorAll('a.card'), list = [], i, n = 0, pin = null;
+  for (i = 0; i < cs.length; i++) { if (cs[i].id === 'party') pin = cs[i]; else list.push(cs[i]); }
+  if (list.length < 3) return;
+  try { n = parseInt(window.localStorage.getItem('tvarcade_rot') || '0', 10) || 0; window.localStorage.setItem('tvarcade_rot', String(n + 1)); } catch (e) { n = Math.floor(Math.random() * list.length); }
+  var out = [];
+  if (ROTATE === 'shuffle') { out = list.slice(); for (i = out.length - 1; i > 0; i--) { var j = Math.floor(Math.random() * (i + 1)), t = out[i]; out[i] = out[j]; out[j] = t; } }
+  else { var k = (n * 3) % list.length; out = list.slice(k).concat(list.slice(0, k)); }   /* moves 3 games per visit */
+  var frag = document.createDocumentFragment(); if (pin) frag.appendChild(pin); for (i = 0; i < out.length; i++) frag.appendChild(out[i]);
+  grid.appendChild(frag);
+})();
+</script>
+<script>
 /* Android app: add games downloaded from the online arcade, newest first */
 (function () {
   try {
